@@ -154,7 +154,19 @@ const THRESHOLDS: readonly ValidatorMapping[] = [
   },
 ];
 
-/** Validators that must embed the hash of another validator (thresholds, night_registration). */
+/** staging_gov_auth, whose hash reserve_staging_params compiles in. */
+const STAGING_GOV_AUTH: ValidatorMapping = {
+  title: "gov_auth.staging_gov_auth.else",
+  tomlKey: "staging_gov_auth_hash",
+};
+
+/** reserve_staging_params, whose hash reserve_logic_v2 compiles in. */
+const RESERVE_STAGING_PARAMS: ValidatorMapping = {
+  title: "reserve_v2.reserve_staging_params.else",
+  tomlKey: "reserve_staging_params_hash",
+};
+
+/** Validators that must embed the final hash of another validator. */
 const LOGIC_DEPENDENCIES = [
   {
     logicValidator: "permissioned.council_logic.else",
@@ -204,6 +216,14 @@ const LOGIC_DEPENDENCIES = [
   {
     logicValidator: "night_staking.night_staking.else",
     dependencyValidator: "night_registration.night_registration.else",
+  },
+  {
+    logicValidator: "reserve_v2.reserve_staging_params.else",
+    dependencyValidator: "gov_auth.staging_gov_auth.else",
+  },
+  {
+    logicValidator: "reserve_v2.reserve_logic_v2.else",
+    dependencyValidator: "reserve_v2.reserve_staging_params.else",
   },
 ] as const;
 
@@ -540,6 +560,8 @@ const finalCompile = (build: Build, attempts: Ref.Ref<number>) =>
       ...TWO_STAGE,
       ...FOREVER,
       ...THRESHOLDS,
+      STAGING_GOV_AUTH,
+      RESERVE_STAGING_PARAMS,
     ]);
     yield* output.log(
       "Verifying logic validators reference updated dependency hashes...",
@@ -604,6 +626,14 @@ const buildStandard = (build: Build) =>
     const thresholdsAgain = yield* compile(build, "Threshold Validators (2)");
     yield* keepsPins(build.pins, thresholdsAgain);
     yield* updateHashes(build, thresholdsAgain, THRESHOLDS);
+
+    yield* output.log("Phase 4: Setting up staging_gov_auth...");
+    const govAuth = yield* compile(build, "Staging Gov Auth");
+    yield* updateHashes(build, govAuth, [STAGING_GOV_AUTH]);
+
+    yield* output.log("Phase 5: Setting up reserve_staging_params...");
+    const stagingParams = yield* compile(build, "Reserve Staging Params");
+    yield* updateHashes(build, stagingParams, [RESERVE_STAGING_PARAMS]);
 
     yield* output.log("Final compilation...");
     const attempts = yield* Ref.make(0);
