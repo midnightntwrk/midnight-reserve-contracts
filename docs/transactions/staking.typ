@@ -27,6 +27,8 @@
 #let gate(action) = [`night_staking`: its balance (0), #action]
 #let owner_script = [`h`: any amount ($>=$ 0), if `owner = Script(h)`]
 #let owner_key = [`h`, if `owner = VerificationKey(h)`]
+#let return_script = [`k`: any amount ($>=$ 0), if `ret`'s payment \ credential is `Script(k)`]
+#let return_key = [`k`, if `ret`'s payment credential is `VerificationKey(k)`]
 #let token_mint = "night_staking token (Void)"
 
 /// The pool's node in the registration set, read by a Lock and by an Update that changes
@@ -148,8 +150,8 @@
         ),
         (name: "Change", address: "any wallet", value: (ada: [`l + F − l' − fee`])),
       ),
-      withdraws: (gate([`Update`]), owner_script, [`k`: any amount, if `ret'` $!=$ `ret` and \ `ret`'s payment credential is `Script(k)`]),
-      signatures: (owner_key, [`k`, if `ret'` $!=$ `ret` and `ret`'s payment \ credential is `VerificationKey(k)`]),
+      withdraws: (gate([`Update`]), owner_script, return_script),
+      signatures: (owner_key, return_key),
       notes: note[
         Rules 2, 3, 5, 6, 7. An Update may re-point the lock, add cNIGHT, and
         change `reward_address` or `attributes`, in any mix. An Update mints
@@ -161,8 +163,11 @@
         a pool that deactivates can still leave. \
         Rule 3 (MIP 421): `return_address` changes only if the payment
         credential of the input's `ret` authorizes the transaction, as rule 5
-        authorizes an owner, and the owner still authorizes it too. The new
-        `ret'` authorizes nothing. \
+        authorizes an owner. The new `ret'` authorizes nothing. \
+        Rule 5: the owner (`h`) authorizes the transaction, or `ret`'s payment
+        credential (`k`) alone authorizes an Update that changes only
+        `return_address`: `o`, `p`, `r`, `a` and `c` stay as they are, and
+        `l'` keeps at least `lock_deposit_lovelace`. \
         The withdrawal's redeemer is `Update` (user decision, 11-17). The
         contract checks the order by position: the new lock is the first
         output. \ #unordered
@@ -181,7 +186,7 @@
         (
           name: "Lock",
           address: lock_address,
-          value: (ada: [`l'` $>=$ `l`], "night_staking token": "1", "cNIGHT": [`c`]),
+          value: (ada: [`l'` $>=$ `lock_deposit_lovelace`], "night_staking token": "1", "cNIGHT": [`c`]),
           datum: (
             "owner": [`o`],
             "pool_id": [`p`],
@@ -193,18 +198,19 @@
         ),
         (name: "Change", address: "any wallet", value: (ada: [`l + F − l' − fee`])),
       ),
-      withdraws: (gate([`Unbond`]), owner_script),
-      signatures: (owner_key,),
+      withdraws: (gate([`Unbond`]), owner_script, return_script),
+      signatures: (owner_key, return_key),
       validRange: (upper: [`U` $= t$]),
       notes: note[
         Rule 3, Unbond. `unbond_at` goes from `None` to `Some(t)`. The rest
         of the output equals the input: address, token, cNIGHT, `owner`,
-        `pool_id`, `reward_address`, `return_address` and `attributes`. Only the ADA may
-        change: `l'` is at least `l`, which is at least
-        `lock_deposit_lovelace`, and `l'` may rise to the min UTxO of the
-        larger datum. `t` is POSIX ms; the upper bound must be finite and
+        `pool_id`, `reward_address`, `return_address` and `attributes`. Only
+        the ADA may change, and `l'` keeps at least `lock_deposit_lovelace`, as
+        at an Update. `t` is POSIX ms; the upper bound must be finite and
         equal to `t`. After an Unbond the lock can only be unlocked
         (diagram 5); no rule clears `unbond_at` (MIP Open Question 3). \
+        Rule 5: the owner (`h`) or `ret`'s payment credential (`k`)
+        authorizes the transaction. \
         The withdrawal's redeemer is `Unbond` (user decision, 11-17). The
         contract checks the order by position: the unbonding lock is the first
         output. \ #unordered
@@ -224,8 +230,8 @@
         (name: "ADA", address: "anywhere", value: (ada: [`l` − min UTxO])),
       ),
       mint: ((token_mint): (qty: -1, variables: (:))),
-      withdraws: (gate([`Unlock`]), owner_script),
-      signatures: (owner_key,),
+      withdraws: (gate([`Unlock`]), owner_script, return_script),
+      signatures: (owner_key, return_key),
       validRange: (lower: [`t + UNBONDING_DELAY`]),
       notes: note[
         Rules 4, 5, 6, 7. The transaction leaves no output at night_staking.
@@ -237,6 +243,8 @@
         whose address equals `ret`, stake part included, and which holds only
         ADA and cNIGHT (user decision, 11-17); the ADA goes anywhere. A lock
         without cNIGHT has no payout rule. \
+        Rule 5: the owner (`h`) or `ret`'s payment credential (`k`)
+        authorizes the transaction. \
         The withdrawal's redeemer is `Unlock` (user decision, 11-17). The
         contract checks the order by position: the cNIGHT payout is the first
         output. \ #unordered

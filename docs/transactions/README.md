@@ -50,18 +50,19 @@ Sources:
 ![Update a lock](svg/staking-3-update.svg)
 
 - Rule 3, Update (user decision, 11-13; the MIP will say so): `unbond_at` is `None` on both the input and the output. The output meets rule 2. `owner` does not change, and the cNIGHT does not fall.
-- Rule 3, return address (MIP 421): `return_address` changes only if the payment credential of the input's `return_address` authorizes the transaction, a key by its signature and a script by a withdrawal from it. The owner must authorize as well; the new return address authorizes nothing.
+- Rule 3, return address (MIP 421): `return_address` changes only if the payment credential of the input's `return_address` authorizes the transaction, a key by its signature and a script by a withdrawal from it; the new return address authorizes nothing.
 - Rule 3, Output: the transaction reads the active node of the output's pool only when the Update changes `pool_id`. Unbond and Unlock read no node, so a lock behind a pool that deactivates can still leave.
-- Rule 5: the input datum's `owner` authorizes the transaction.
+- Rule 5: the input datum's `owner` authorizes the transaction, or the payment credential of the input's `return_address` alone authorizes an Update that changes only `return_address`: `owner`, `pool_id`, `reward_address`, `attributes` and the cNIGHT stay as they are, and the ADA keeps at least `lock_deposit_lovelace`.
 - Rules 6 and 7: the spend needs the withdrawal, whose redeemer is `Update`. The transaction spends one lock, its first output is the new lock, no other output sits at night_staking or carries the token, and it mints nothing; the contract checks that order (user decision, 11-17).
 
 ### 4. Unbond a lock
 
 ![Unbond a lock](svg/staking-4-unbond.svg)
 
-- Rule 3, Unbond (MIP 421): `unbond_at` goes from `None` to `Some(t)`, and `t` is the upper bound of the validity interval. The rest of the output equals the input: address, token, cNIGHT, `owner`, `pool_id`, `reward_address`, `return_address` and `attributes`. Only the ADA may change, and the output's ADA is no less than the input's: the larger datum may need a higher min UTxO.
+- Rule 3, Unbond (MIP 421): `unbond_at` goes from `None` to `Some(t)`, and `t` is the upper bound of the validity interval. The rest of the output equals the input: address, token, cNIGHT, `owner`, `pool_id`, `reward_address`, `return_address` and `attributes`. Only the ADA may change, and it keeps at least `lock_deposit_lovelace`, as at an Update.
 - After an Unbond the lock can only be unlocked (diagram 5).
-- Rules 5, 6 and 7 apply as in diagram 3, with redeemer `Unbond`.
+- Rule 5: the input datum's `owner` or the payment credential of its `return_address` authorizes the transaction.
+- Rules 6 and 7 apply as in diagram 3, with redeemer `Unbond`.
 
 ### 5. Unlock a lock
 
@@ -69,7 +70,7 @@ Sources:
 
 - Rule 4, Burn: the mint is exactly the spent token, quantity −1. A lock with cNIGHT needs `unbond_at = Some(t)` and a lower bound of at least `t + UNBONDING_DELAY`. A lock without cNIGHT can be unlocked at once, whatever its `unbond_at`.
 - Rule 4, payout (MIP 421): a lock with cNIGHT pays all of it to one output whose address equals the input datum's `return_address`, stake part included, and whose value holds only ADA and cNIGHT (user decision, 11-17). The ADA goes anywhere. A lock without cNIGHT has no payout rule.
-- Rule 5: the input datum's `owner` authorizes the transaction.
+- Rule 5: the input datum's `owner` or the payment credential of its `return_address` authorizes the transaction.
 - Rules 6 and 7: the spend and the burn need the withdrawal, whose redeemer is `Unlock`. The transaction spends one lock and creates no output at night_staking. A lock with cNIGHT pays it in the first output, and the contract checks that order (user decision, 11-17).
 
 ## night_registration
