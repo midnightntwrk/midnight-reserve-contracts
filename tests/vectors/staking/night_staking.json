@@ -9012,8 +9012,8 @@
     {
       "name": "update: changes return_address under the input's return address alone",
       "source": {
-        "line": 491,
-        "text": "Authorization and token: a Lock, an Update, an Unbond and an Unlock without the owner's authorization, each rejected; a key owner with its hash in `extra_signatories` accepted, and without it rejected, and a script owner with its withdrawal accepted, and without it rejected; an Update that changes `owner` rejected; an Update that changes `return_address` under the owner alone rejected, and under the owner and the input's return address accepted; a mint whose token name is not empty rejected."
+        "line": null,
+        "text": "user decision 11-30: the payment credential of the input return address alone may change return_address and nothing else, and may authorize an Unbond and an Unlock; an Unbond keeps only lock_deposit_lovelace of ADA, as an Update; MIP edit pending"
       },
       "redeemer": "Update",
       "tx": {
@@ -9178,8 +9178,7 @@
         }
       },
       "expected": {
-        "result": "reject",
-        "rules": [5]
+        "result": "accept"
       }
     },
     {
@@ -13017,7 +13016,7 @@
       "name": "unbond: output with less ADA than the input",
       "source": {
         "line": null,
-        "text": "user decision 11-13 (Unbond keeps everything but unbond_at and may raise its ADA), MIP edit pending"
+        "text": "user decision 11-30: the payment credential of the input return address alone may change return_address and nothing else, and may authorize an Unbond and an Unlock; an Unbond keeps only lock_deposit_lovelace of ADA, as an Update; MIP edit pending"
       },
       "redeemer": "Unbond",
       "tx": {
@@ -13129,8 +13128,7 @@
         }
       },
       "expected": {
-        "result": "reject",
-        "rules": [3]
+        "result": "accept"
       }
     },
     {
@@ -23218,6 +23216,1563 @@
         "extra_signatories": [
           "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a"
         ],
+        "validity": {
+          "lower": "1801728001000",
+          "upper": "1801728601000"
+        }
+      },
+      "expected": {
+        "result": "accept"
+      }
+    },
+    {
+      "name": "update: changes return_address and reward_address under the input's return address alone",
+      "source": {
+        "line": null,
+        "text": "user decision 11-30: the payment credential of the input return address alone may change return_address and nothing else, and may authorize an Unbond and an Unlock; an Unbond keeps only lock_deposit_lovelace of ADA, as an Update; MIP edit pending"
+      },
+      "redeemer": "Update",
+      "tx": {
+        "inputs": [
+          {
+            "ref": {
+              "tx": "0202020202020202020202020202020202020202020202020202020202020202",
+              "index": 0
+            },
+            "output": {
+              "address": {
+                "payment": {
+                  "Script": "5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e"
+                },
+                "stake": null
+              },
+              "value": {
+                "lovelace": "2000000",
+                "assets": [
+                  {
+                    "policy": "5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e",
+                    "name": "",
+                    "quantity": "1"
+                  },
+                  {
+                    "policy": "c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0",
+                    "name": "4e49474854",
+                    "quantity": "1000000000"
+                  }
+                ]
+              },
+              "datum": {
+                "owner": {
+                  "VerificationKey": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a"
+                },
+                "pool_id": "b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0",
+                "reward_address": "d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0",
+                "return_address": {
+                  "payment": {
+                    "VerificationKey": "1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a"
+                  },
+                  "stake": null
+                },
+                "unbond_at": null,
+                "attributes": []
+              }
+            }
+          }
+        ],
+        "reference_inputs": [
+          {
+            "ref": {
+              "tx": "7777777777777777777777777777777777777777777777777777777777777777",
+              "index": 0
+            },
+            "output": {
+              "address": {
+                "payment": {
+                  "Script": "7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e"
+                },
+                "stake": null
+              },
+              "value": {
+                "lovelace": "1500000",
+                "assets": [
+                  {
+                    "policy": "7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e",
+                    "name": "",
+                    "quantity": "1"
+                  }
+                ]
+              },
+              "datum": {
+                "Registration": {
+                  "active": true,
+                  "crch": "2020202020202020202020202020202020202020202020202020202020202020",
+                  "prev_crch": "",
+                  "pool_id": "b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0",
+                  "prev_pool": "",
+                  "owner": {
+                    "VerificationKey": "0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d"
+                  },
+                  "crch_signature": "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+                  "keys": [
+                    [
+                      "61757261",
+                      "e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1"
+                    ]
+                  ],
+                  "signatures": [
+                    [
+                      "61757261",
+                      "e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2"
+                    ]
+                  ],
+                  "reward_address": "d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0",
+                  "fixed_cost": "340000000",
+                  "attributes": []
+                }
+              }
+            }
+          }
+        ],
+        "outputs": [
+          {
+            "address": {
+              "payment": {
+                "Script": "5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e"
+              },
+              "stake": null
+            },
+            "value": {
+              "lovelace": "2000000",
+              "assets": [
+                {
+                  "policy": "5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e",
+                  "name": "",
+                  "quantity": "1"
+                },
+                {
+                  "policy": "c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0",
+                  "name": "4e49474854",
+                  "quantity": "1000000000"
+                }
+              ]
+            },
+            "datum": {
+              "owner": {
+                "VerificationKey": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a"
+              },
+              "pool_id": "b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0",
+              "reward_address": "efefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefef",
+              "return_address": {
+                "payment": {
+                  "VerificationKey": "0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c"
+                },
+                "stake": null
+              },
+              "unbond_at": null,
+              "attributes": []
+            }
+          }
+        ],
+        "mint": [],
+        "withdrawals": [
+          {
+            "credential": {
+              "Script": "5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e"
+            },
+            "amount": "0"
+          }
+        ],
+        "certificates": [],
+        "voters": [],
+        "guardrails": [],
+        "extra_signatories": [
+          "1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a"
+        ],
+        "validity": {
+          "lower": "1800000000000",
+          "upper": "1800000600000"
+        }
+      },
+      "expected": {
+        "result": "reject",
+        "rules": [5]
+      }
+    },
+    {
+      "name": "update: changes return_address and attributes under the input's return address alone",
+      "source": {
+        "line": null,
+        "text": "user decision 11-30: the payment credential of the input return address alone may change return_address and nothing else, and may authorize an Unbond and an Unlock; an Unbond keeps only lock_deposit_lovelace of ADA, as an Update; MIP edit pending"
+      },
+      "redeemer": "Update",
+      "tx": {
+        "inputs": [
+          {
+            "ref": {
+              "tx": "0202020202020202020202020202020202020202020202020202020202020202",
+              "index": 0
+            },
+            "output": {
+              "address": {
+                "payment": {
+                  "Script": "5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e"
+                },
+                "stake": null
+              },
+              "value": {
+                "lovelace": "2000000",
+                "assets": [
+                  {
+                    "policy": "5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e",
+                    "name": "",
+                    "quantity": "1"
+                  },
+                  {
+                    "policy": "c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0",
+                    "name": "4e49474854",
+                    "quantity": "1000000000"
+                  }
+                ]
+              },
+              "datum": {
+                "owner": {
+                  "VerificationKey": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a"
+                },
+                "pool_id": "b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0",
+                "reward_address": "d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0",
+                "return_address": {
+                  "payment": {
+                    "VerificationKey": "1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a"
+                  },
+                  "stake": null
+                },
+                "unbond_at": null,
+                "attributes": []
+              }
+            }
+          }
+        ],
+        "reference_inputs": [
+          {
+            "ref": {
+              "tx": "7777777777777777777777777777777777777777777777777777777777777777",
+              "index": 0
+            },
+            "output": {
+              "address": {
+                "payment": {
+                  "Script": "7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e"
+                },
+                "stake": null
+              },
+              "value": {
+                "lovelace": "1500000",
+                "assets": [
+                  {
+                    "policy": "7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e",
+                    "name": "",
+                    "quantity": "1"
+                  }
+                ]
+              },
+              "datum": {
+                "Registration": {
+                  "active": true,
+                  "crch": "2020202020202020202020202020202020202020202020202020202020202020",
+                  "prev_crch": "",
+                  "pool_id": "b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0",
+                  "prev_pool": "",
+                  "owner": {
+                    "VerificationKey": "0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d"
+                  },
+                  "crch_signature": "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+                  "keys": [
+                    [
+                      "61757261",
+                      "e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1"
+                    ]
+                  ],
+                  "signatures": [
+                    [
+                      "61757261",
+                      "e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2"
+                    ]
+                  ],
+                  "reward_address": "d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0",
+                  "fixed_cost": "340000000",
+                  "attributes": []
+                }
+              }
+            }
+          }
+        ],
+        "outputs": [
+          {
+            "address": {
+              "payment": {
+                "Script": "5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e"
+              },
+              "stake": null
+            },
+            "value": {
+              "lovelace": "2000000",
+              "assets": [
+                {
+                  "policy": "5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e",
+                  "name": "",
+                  "quantity": "1"
+                },
+                {
+                  "policy": "c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0",
+                  "name": "4e49474854",
+                  "quantity": "1000000000"
+                }
+              ]
+            },
+            "datum": {
+              "owner": {
+                "VerificationKey": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a"
+              },
+              "pool_id": "b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0",
+              "reward_address": "d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0",
+              "return_address": {
+                "payment": {
+                  "VerificationKey": "0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c"
+                },
+                "stake": null
+              },
+              "unbond_at": null,
+              "attributes": [
+                [
+                  "61",
+                  {
+                    "int": "1"
+                  }
+                ]
+              ]
+            }
+          }
+        ],
+        "mint": [],
+        "withdrawals": [
+          {
+            "credential": {
+              "Script": "5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e"
+            },
+            "amount": "0"
+          }
+        ],
+        "certificates": [],
+        "voters": [],
+        "guardrails": [],
+        "extra_signatories": [
+          "1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a"
+        ],
+        "validity": {
+          "lower": "1800000000000",
+          "upper": "1800000600000"
+        }
+      },
+      "expected": {
+        "result": "reject",
+        "rules": [5]
+      }
+    },
+    {
+      "name": "update: changes return_address and adds cNIGHT under the input's return address alone",
+      "source": {
+        "line": null,
+        "text": "user decision 11-30: the payment credential of the input return address alone may change return_address and nothing else, and may authorize an Unbond and an Unlock; an Unbond keeps only lock_deposit_lovelace of ADA, as an Update; MIP edit pending"
+      },
+      "redeemer": "Update",
+      "tx": {
+        "inputs": [
+          {
+            "ref": {
+              "tx": "0202020202020202020202020202020202020202020202020202020202020202",
+              "index": 0
+            },
+            "output": {
+              "address": {
+                "payment": {
+                  "Script": "5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e"
+                },
+                "stake": null
+              },
+              "value": {
+                "lovelace": "2000000",
+                "assets": [
+                  {
+                    "policy": "5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e",
+                    "name": "",
+                    "quantity": "1"
+                  },
+                  {
+                    "policy": "c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0",
+                    "name": "4e49474854",
+                    "quantity": "1000000000"
+                  }
+                ]
+              },
+              "datum": {
+                "owner": {
+                  "VerificationKey": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a"
+                },
+                "pool_id": "b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0",
+                "reward_address": "d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0",
+                "return_address": {
+                  "payment": {
+                    "VerificationKey": "1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a"
+                  },
+                  "stake": null
+                },
+                "unbond_at": null,
+                "attributes": []
+              }
+            }
+          }
+        ],
+        "reference_inputs": [
+          {
+            "ref": {
+              "tx": "7777777777777777777777777777777777777777777777777777777777777777",
+              "index": 0
+            },
+            "output": {
+              "address": {
+                "payment": {
+                  "Script": "7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e"
+                },
+                "stake": null
+              },
+              "value": {
+                "lovelace": "1500000",
+                "assets": [
+                  {
+                    "policy": "7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e",
+                    "name": "",
+                    "quantity": "1"
+                  }
+                ]
+              },
+              "datum": {
+                "Registration": {
+                  "active": true,
+                  "crch": "2020202020202020202020202020202020202020202020202020202020202020",
+                  "prev_crch": "",
+                  "pool_id": "b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0",
+                  "prev_pool": "",
+                  "owner": {
+                    "VerificationKey": "0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d"
+                  },
+                  "crch_signature": "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+                  "keys": [
+                    [
+                      "61757261",
+                      "e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1"
+                    ]
+                  ],
+                  "signatures": [
+                    [
+                      "61757261",
+                      "e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2"
+                    ]
+                  ],
+                  "reward_address": "d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0",
+                  "fixed_cost": "340000000",
+                  "attributes": []
+                }
+              }
+            }
+          }
+        ],
+        "outputs": [
+          {
+            "address": {
+              "payment": {
+                "Script": "5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e"
+              },
+              "stake": null
+            },
+            "value": {
+              "lovelace": "2000000",
+              "assets": [
+                {
+                  "policy": "5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e",
+                  "name": "",
+                  "quantity": "1"
+                },
+                {
+                  "policy": "c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0",
+                  "name": "4e49474854",
+                  "quantity": "1000000001"
+                }
+              ]
+            },
+            "datum": {
+              "owner": {
+                "VerificationKey": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a"
+              },
+              "pool_id": "b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0",
+              "reward_address": "d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0",
+              "return_address": {
+                "payment": {
+                  "VerificationKey": "0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c"
+                },
+                "stake": null
+              },
+              "unbond_at": null,
+              "attributes": []
+            }
+          }
+        ],
+        "mint": [],
+        "withdrawals": [
+          {
+            "credential": {
+              "Script": "5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e"
+            },
+            "amount": "0"
+          }
+        ],
+        "certificates": [],
+        "voters": [],
+        "guardrails": [],
+        "extra_signatories": [
+          "1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a"
+        ],
+        "validity": {
+          "lower": "1800000000000",
+          "upper": "1800000600000"
+        }
+      },
+      "expected": {
+        "result": "reject",
+        "rules": [5]
+      }
+    },
+    {
+      "name": "update: changes return_address of an unbonding lock under the input's return address alone",
+      "source": {
+        "line": null,
+        "text": "user decision 11-30: the payment credential of the input return address alone may change return_address and nothing else, and may authorize an Unbond and an Unlock; an Unbond keeps only lock_deposit_lovelace of ADA, as an Update; MIP edit pending"
+      },
+      "redeemer": "Update",
+      "tx": {
+        "inputs": [
+          {
+            "ref": {
+              "tx": "0202020202020202020202020202020202020202020202020202020202020202",
+              "index": 0
+            },
+            "output": {
+              "address": {
+                "payment": {
+                  "Script": "5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e"
+                },
+                "stake": null
+              },
+              "value": {
+                "lovelace": "2000000",
+                "assets": [
+                  {
+                    "policy": "5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e",
+                    "name": "",
+                    "quantity": "1"
+                  },
+                  {
+                    "policy": "c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0",
+                    "name": "4e49474854",
+                    "quantity": "1000000000"
+                  }
+                ]
+              },
+              "datum": {
+                "owner": {
+                  "VerificationKey": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a"
+                },
+                "pool_id": "b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0",
+                "reward_address": "d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0",
+                "return_address": {
+                  "payment": {
+                    "VerificationKey": "1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a"
+                  },
+                  "stake": null
+                },
+                "unbond_at": "1800000600000",
+                "attributes": []
+              }
+            }
+          }
+        ],
+        "reference_inputs": [
+          {
+            "ref": {
+              "tx": "7777777777777777777777777777777777777777777777777777777777777777",
+              "index": 0
+            },
+            "output": {
+              "address": {
+                "payment": {
+                  "Script": "7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e"
+                },
+                "stake": null
+              },
+              "value": {
+                "lovelace": "1500000",
+                "assets": [
+                  {
+                    "policy": "7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e",
+                    "name": "",
+                    "quantity": "1"
+                  }
+                ]
+              },
+              "datum": {
+                "Registration": {
+                  "active": true,
+                  "crch": "2020202020202020202020202020202020202020202020202020202020202020",
+                  "prev_crch": "",
+                  "pool_id": "b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0",
+                  "prev_pool": "",
+                  "owner": {
+                    "VerificationKey": "0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d"
+                  },
+                  "crch_signature": "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+                  "keys": [
+                    [
+                      "61757261",
+                      "e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1"
+                    ]
+                  ],
+                  "signatures": [
+                    [
+                      "61757261",
+                      "e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2"
+                    ]
+                  ],
+                  "reward_address": "d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0",
+                  "fixed_cost": "340000000",
+                  "attributes": []
+                }
+              }
+            }
+          }
+        ],
+        "outputs": [
+          {
+            "address": {
+              "payment": {
+                "Script": "5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e"
+              },
+              "stake": null
+            },
+            "value": {
+              "lovelace": "2000000",
+              "assets": [
+                {
+                  "policy": "5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e",
+                  "name": "",
+                  "quantity": "1"
+                },
+                {
+                  "policy": "c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0",
+                  "name": "4e49474854",
+                  "quantity": "1000000000"
+                }
+              ]
+            },
+            "datum": {
+              "owner": {
+                "VerificationKey": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a"
+              },
+              "pool_id": "b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0",
+              "reward_address": "d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0",
+              "return_address": {
+                "payment": {
+                  "VerificationKey": "0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c"
+                },
+                "stake": null
+              },
+              "unbond_at": "1800000600000",
+              "attributes": []
+            }
+          }
+        ],
+        "mint": [],
+        "withdrawals": [
+          {
+            "credential": {
+              "Script": "5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e"
+            },
+            "amount": "0"
+          }
+        ],
+        "certificates": [],
+        "voters": [],
+        "guardrails": [],
+        "extra_signatories": [
+          "1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a"
+        ],
+        "validity": {
+          "lower": "1800000000000",
+          "upper": "1800000600000"
+        }
+      },
+      "expected": {
+        "result": "reject",
+        "rules": [3]
+      }
+    },
+    {
+      "name": "update: changes a script return_address with a withdrawal from it alone",
+      "source": {
+        "line": null,
+        "text": "user decision 11-30: the payment credential of the input return address alone may change return_address and nothing else, and may authorize an Unbond and an Unlock; an Unbond keeps only lock_deposit_lovelace of ADA, as an Update; MIP edit pending"
+      },
+      "redeemer": "Update",
+      "tx": {
+        "inputs": [
+          {
+            "ref": {
+              "tx": "0202020202020202020202020202020202020202020202020202020202020202",
+              "index": 0
+            },
+            "output": {
+              "address": {
+                "payment": {
+                  "Script": "5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e"
+                },
+                "stake": null
+              },
+              "value": {
+                "lovelace": "2000000",
+                "assets": [
+                  {
+                    "policy": "5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e",
+                    "name": "",
+                    "quantity": "1"
+                  },
+                  {
+                    "policy": "c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0",
+                    "name": "4e49474854",
+                    "quantity": "1000000000"
+                  }
+                ]
+              },
+              "datum": {
+                "owner": {
+                  "VerificationKey": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a"
+                },
+                "pool_id": "b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0",
+                "reward_address": "d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0",
+                "return_address": {
+                  "payment": {
+                    "Script": "1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b"
+                  },
+                  "stake": null
+                },
+                "unbond_at": null,
+                "attributes": []
+              }
+            }
+          }
+        ],
+        "reference_inputs": [
+          {
+            "ref": {
+              "tx": "7777777777777777777777777777777777777777777777777777777777777777",
+              "index": 0
+            },
+            "output": {
+              "address": {
+                "payment": {
+                  "Script": "7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e"
+                },
+                "stake": null
+              },
+              "value": {
+                "lovelace": "1500000",
+                "assets": [
+                  {
+                    "policy": "7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e",
+                    "name": "",
+                    "quantity": "1"
+                  }
+                ]
+              },
+              "datum": {
+                "Registration": {
+                  "active": true,
+                  "crch": "2020202020202020202020202020202020202020202020202020202020202020",
+                  "prev_crch": "",
+                  "pool_id": "b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0",
+                  "prev_pool": "",
+                  "owner": {
+                    "VerificationKey": "0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d"
+                  },
+                  "crch_signature": "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+                  "keys": [
+                    [
+                      "61757261",
+                      "e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1"
+                    ]
+                  ],
+                  "signatures": [
+                    [
+                      "61757261",
+                      "e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2"
+                    ]
+                  ],
+                  "reward_address": "d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0",
+                  "fixed_cost": "340000000",
+                  "attributes": []
+                }
+              }
+            }
+          }
+        ],
+        "outputs": [
+          {
+            "address": {
+              "payment": {
+                "Script": "5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e"
+              },
+              "stake": null
+            },
+            "value": {
+              "lovelace": "2000000",
+              "assets": [
+                {
+                  "policy": "5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e",
+                  "name": "",
+                  "quantity": "1"
+                },
+                {
+                  "policy": "c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0",
+                  "name": "4e49474854",
+                  "quantity": "1000000000"
+                }
+              ]
+            },
+            "datum": {
+              "owner": {
+                "VerificationKey": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a"
+              },
+              "pool_id": "b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0",
+              "reward_address": "d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0",
+              "return_address": {
+                "payment": {
+                  "VerificationKey": "0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c"
+                },
+                "stake": null
+              },
+              "unbond_at": null,
+              "attributes": []
+            }
+          }
+        ],
+        "mint": [],
+        "withdrawals": [
+          {
+            "credential": {
+              "Script": "5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e"
+            },
+            "amount": "0"
+          },
+          {
+            "credential": {
+              "Script": "1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b"
+            },
+            "amount": "0"
+          }
+        ],
+        "certificates": [],
+        "voters": [],
+        "guardrails": [],
+        "extra_signatories": [],
+        "validity": {
+          "lower": "1800000000000",
+          "upper": "1800000600000"
+        }
+      },
+      "expected": {
+        "result": "accept"
+      }
+    },
+    {
+      "name": "unbond: signed by the input's return address alone",
+      "source": {
+        "line": null,
+        "text": "user decision 11-30: the payment credential of the input return address alone may change return_address and nothing else, and may authorize an Unbond and an Unlock; an Unbond keeps only lock_deposit_lovelace of ADA, as an Update; MIP edit pending"
+      },
+      "redeemer": "Unbond",
+      "tx": {
+        "inputs": [
+          {
+            "ref": {
+              "tx": "0202020202020202020202020202020202020202020202020202020202020202",
+              "index": 0
+            },
+            "output": {
+              "address": {
+                "payment": {
+                  "Script": "5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e"
+                },
+                "stake": null
+              },
+              "value": {
+                "lovelace": "2000000",
+                "assets": [
+                  {
+                    "policy": "5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e",
+                    "name": "",
+                    "quantity": "1"
+                  },
+                  {
+                    "policy": "c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0",
+                    "name": "4e49474854",
+                    "quantity": "1000000000"
+                  }
+                ]
+              },
+              "datum": {
+                "owner": {
+                  "VerificationKey": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a"
+                },
+                "pool_id": "b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0",
+                "reward_address": "d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0",
+                "return_address": {
+                  "payment": {
+                    "VerificationKey": "1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a"
+                  },
+                  "stake": null
+                },
+                "unbond_at": null,
+                "attributes": []
+              }
+            }
+          }
+        ],
+        "reference_inputs": [],
+        "outputs": [
+          {
+            "address": {
+              "payment": {
+                "Script": "5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e"
+              },
+              "stake": null
+            },
+            "value": {
+              "lovelace": "2000000",
+              "assets": [
+                {
+                  "policy": "5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e",
+                  "name": "",
+                  "quantity": "1"
+                },
+                {
+                  "policy": "c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0",
+                  "name": "4e49474854",
+                  "quantity": "1000000000"
+                }
+              ]
+            },
+            "datum": {
+              "owner": {
+                "VerificationKey": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a"
+              },
+              "pool_id": "b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0",
+              "reward_address": "d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0",
+              "return_address": {
+                "payment": {
+                  "VerificationKey": "1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a"
+                },
+                "stake": null
+              },
+              "unbond_at": "1800000600000",
+              "attributes": []
+            }
+          }
+        ],
+        "mint": [],
+        "withdrawals": [
+          {
+            "credential": {
+              "Script": "5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e"
+            },
+            "amount": "0"
+          }
+        ],
+        "certificates": [],
+        "voters": [],
+        "guardrails": [],
+        "extra_signatories": [
+          "1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a"
+        ],
+        "validity": {
+          "lower": "1800000000000",
+          "upper": "1800000600000"
+        }
+      },
+      "expected": {
+        "result": "accept"
+      }
+    },
+    {
+      "name": "unbond: signed by another key only",
+      "source": {
+        "line": null,
+        "text": "user decision 11-30: the payment credential of the input return address alone may change return_address and nothing else, and may authorize an Unbond and an Unlock; an Unbond keeps only lock_deposit_lovelace of ADA, as an Update; MIP edit pending"
+      },
+      "redeemer": "Unbond",
+      "tx": {
+        "inputs": [
+          {
+            "ref": {
+              "tx": "0202020202020202020202020202020202020202020202020202020202020202",
+              "index": 0
+            },
+            "output": {
+              "address": {
+                "payment": {
+                  "Script": "5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e"
+                },
+                "stake": null
+              },
+              "value": {
+                "lovelace": "2000000",
+                "assets": [
+                  {
+                    "policy": "5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e",
+                    "name": "",
+                    "quantity": "1"
+                  },
+                  {
+                    "policy": "c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0",
+                    "name": "4e49474854",
+                    "quantity": "1000000000"
+                  }
+                ]
+              },
+              "datum": {
+                "owner": {
+                  "VerificationKey": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a"
+                },
+                "pool_id": "b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0",
+                "reward_address": "d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0",
+                "return_address": {
+                  "payment": {
+                    "VerificationKey": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a"
+                  },
+                  "stake": null
+                },
+                "unbond_at": null,
+                "attributes": []
+              }
+            }
+          }
+        ],
+        "reference_inputs": [],
+        "outputs": [
+          {
+            "address": {
+              "payment": {
+                "Script": "5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e"
+              },
+              "stake": null
+            },
+            "value": {
+              "lovelace": "2000000",
+              "assets": [
+                {
+                  "policy": "5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e",
+                  "name": "",
+                  "quantity": "1"
+                },
+                {
+                  "policy": "c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0",
+                  "name": "4e49474854",
+                  "quantity": "1000000000"
+                }
+              ]
+            },
+            "datum": {
+              "owner": {
+                "VerificationKey": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a"
+              },
+              "pool_id": "b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0",
+              "reward_address": "d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0",
+              "return_address": {
+                "payment": {
+                  "VerificationKey": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a"
+                },
+                "stake": null
+              },
+              "unbond_at": "1800000600000",
+              "attributes": []
+            }
+          }
+        ],
+        "mint": [],
+        "withdrawals": [
+          {
+            "credential": {
+              "Script": "5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e"
+            },
+            "amount": "0"
+          }
+        ],
+        "certificates": [],
+        "voters": [],
+        "guardrails": [],
+        "extra_signatories": [
+          "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c"
+        ],
+        "validity": {
+          "lower": "1800000000000",
+          "upper": "1800000600000"
+        }
+      },
+      "expected": {
+        "result": "reject",
+        "rules": [5]
+      }
+    },
+    {
+      "name": "unbond: output ADA one lovelace below lock_deposit_lovelace",
+      "source": {
+        "line": null,
+        "text": "user decision 11-30: the payment credential of the input return address alone may change return_address and nothing else, and may authorize an Unbond and an Unlock; an Unbond keeps only lock_deposit_lovelace of ADA, as an Update; MIP edit pending"
+      },
+      "redeemer": "Unbond",
+      "tx": {
+        "inputs": [
+          {
+            "ref": {
+              "tx": "0202020202020202020202020202020202020202020202020202020202020202",
+              "index": 0
+            },
+            "output": {
+              "address": {
+                "payment": {
+                  "Script": "5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e"
+                },
+                "stake": null
+              },
+              "value": {
+                "lovelace": "3000000",
+                "assets": [
+                  {
+                    "policy": "5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e",
+                    "name": "",
+                    "quantity": "1"
+                  },
+                  {
+                    "policy": "c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0",
+                    "name": "4e49474854",
+                    "quantity": "1000000000"
+                  }
+                ]
+              },
+              "datum": {
+                "owner": {
+                  "VerificationKey": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a"
+                },
+                "pool_id": "b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0",
+                "reward_address": "d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0",
+                "return_address": {
+                  "payment": {
+                    "VerificationKey": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a"
+                  },
+                  "stake": null
+                },
+                "unbond_at": null,
+                "attributes": []
+              }
+            }
+          }
+        ],
+        "reference_inputs": [],
+        "outputs": [
+          {
+            "address": {
+              "payment": {
+                "Script": "5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e"
+              },
+              "stake": null
+            },
+            "value": {
+              "lovelace": "1999999",
+              "assets": [
+                {
+                  "policy": "5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e",
+                  "name": "",
+                  "quantity": "1"
+                },
+                {
+                  "policy": "c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0",
+                  "name": "4e49474854",
+                  "quantity": "1000000000"
+                }
+              ]
+            },
+            "datum": {
+              "owner": {
+                "VerificationKey": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a"
+              },
+              "pool_id": "b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0",
+              "reward_address": "d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0",
+              "return_address": {
+                "payment": {
+                  "VerificationKey": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a"
+                },
+                "stake": null
+              },
+              "unbond_at": "1800000600000",
+              "attributes": []
+            }
+          }
+        ],
+        "mint": [],
+        "withdrawals": [
+          {
+            "credential": {
+              "Script": "5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e"
+            },
+            "amount": "0"
+          }
+        ],
+        "certificates": [],
+        "voters": [],
+        "guardrails": [],
+        "extra_signatories": [
+          "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a"
+        ],
+        "validity": {
+          "lower": "1800000000000",
+          "upper": "1800000600000"
+        }
+      },
+      "expected": {
+        "result": "reject",
+        "rules": [3]
+      }
+    },
+    {
+      "name": "unlock: signed by the input's return address alone",
+      "source": {
+        "line": null,
+        "text": "user decision 11-30: the payment credential of the input return address alone may change return_address and nothing else, and may authorize an Unbond and an Unlock; an Unbond keeps only lock_deposit_lovelace of ADA, as an Update; MIP edit pending"
+      },
+      "redeemer": "Unlock",
+      "tx": {
+        "inputs": [
+          {
+            "ref": {
+              "tx": "0303030303030303030303030303030303030303030303030303030303030303",
+              "index": 0
+            },
+            "output": {
+              "address": {
+                "payment": {
+                  "Script": "5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e"
+                },
+                "stake": null
+              },
+              "value": {
+                "lovelace": "2000000",
+                "assets": [
+                  {
+                    "policy": "5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e",
+                    "name": "",
+                    "quantity": "1"
+                  },
+                  {
+                    "policy": "c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0",
+                    "name": "4e49474854",
+                    "quantity": "1000000000"
+                  }
+                ]
+              },
+              "datum": {
+                "owner": {
+                  "VerificationKey": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a"
+                },
+                "pool_id": "b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0",
+                "reward_address": "d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0",
+                "return_address": {
+                  "payment": {
+                    "VerificationKey": "1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a"
+                  },
+                  "stake": null
+                },
+                "unbond_at": "1800000000000",
+                "attributes": []
+              }
+            }
+          }
+        ],
+        "reference_inputs": [],
+        "outputs": [
+          {
+            "address": {
+              "payment": {
+                "VerificationKey": "1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a"
+              },
+              "stake": null
+            },
+            "value": {
+              "lovelace": "2000000",
+              "assets": [
+                {
+                  "policy": "c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0",
+                  "name": "4e49474854",
+                  "quantity": "1000000000"
+                }
+              ]
+            },
+            "datum": null
+          }
+        ],
+        "mint": [
+          {
+            "policy": "5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e",
+            "name": "",
+            "quantity": "-1"
+          }
+        ],
+        "withdrawals": [
+          {
+            "credential": {
+              "Script": "5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e"
+            },
+            "amount": "0"
+          }
+        ],
+        "certificates": [],
+        "voters": [],
+        "guardrails": [],
+        "extra_signatories": [
+          "1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a"
+        ],
+        "validity": {
+          "lower": "1801728001000",
+          "upper": "1801728601000"
+        }
+      },
+      "expected": {
+        "result": "accept"
+      }
+    },
+    {
+      "name": "unlock: signed by another key only",
+      "source": {
+        "line": null,
+        "text": "user decision 11-30: the payment credential of the input return address alone may change return_address and nothing else, and may authorize an Unbond and an Unlock; an Unbond keeps only lock_deposit_lovelace of ADA, as an Update; MIP edit pending"
+      },
+      "redeemer": "Unlock",
+      "tx": {
+        "inputs": [
+          {
+            "ref": {
+              "tx": "0303030303030303030303030303030303030303030303030303030303030303",
+              "index": 0
+            },
+            "output": {
+              "address": {
+                "payment": {
+                  "Script": "5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e"
+                },
+                "stake": null
+              },
+              "value": {
+                "lovelace": "2000000",
+                "assets": [
+                  {
+                    "policy": "5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e",
+                    "name": "",
+                    "quantity": "1"
+                  },
+                  {
+                    "policy": "c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0",
+                    "name": "4e49474854",
+                    "quantity": "1000000000"
+                  }
+                ]
+              },
+              "datum": {
+                "owner": {
+                  "VerificationKey": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a"
+                },
+                "pool_id": "b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0",
+                "reward_address": "d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0",
+                "return_address": {
+                  "payment": {
+                    "VerificationKey": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a"
+                  },
+                  "stake": null
+                },
+                "unbond_at": "1800000000000",
+                "attributes": []
+              }
+            }
+          }
+        ],
+        "reference_inputs": [],
+        "outputs": [
+          {
+            "address": {
+              "payment": {
+                "VerificationKey": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a"
+              },
+              "stake": null
+            },
+            "value": {
+              "lovelace": "2000000",
+              "assets": [
+                {
+                  "policy": "c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0",
+                  "name": "4e49474854",
+                  "quantity": "1000000000"
+                }
+              ]
+            },
+            "datum": null
+          }
+        ],
+        "mint": [
+          {
+            "policy": "5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e",
+            "name": "",
+            "quantity": "-1"
+          }
+        ],
+        "withdrawals": [
+          {
+            "credential": {
+              "Script": "5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e"
+            },
+            "amount": "0"
+          }
+        ],
+        "certificates": [],
+        "voters": [],
+        "guardrails": [],
+        "extra_signatories": [
+          "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c"
+        ],
+        "validity": {
+          "lower": "1801728001000",
+          "upper": "1801728601000"
+        }
+      },
+      "expected": {
+        "result": "reject",
+        "rules": [5]
+      }
+    },
+    {
+      "name": "unlock: a script return address with its withdrawal",
+      "source": {
+        "line": null,
+        "text": "user decision 11-30: the payment credential of the input return address alone may change return_address and nothing else, and may authorize an Unbond and an Unlock; an Unbond keeps only lock_deposit_lovelace of ADA, as an Update; MIP edit pending"
+      },
+      "redeemer": "Unlock",
+      "tx": {
+        "inputs": [
+          {
+            "ref": {
+              "tx": "0303030303030303030303030303030303030303030303030303030303030303",
+              "index": 0
+            },
+            "output": {
+              "address": {
+                "payment": {
+                  "Script": "5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e"
+                },
+                "stake": null
+              },
+              "value": {
+                "lovelace": "2000000",
+                "assets": [
+                  {
+                    "policy": "5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e",
+                    "name": "",
+                    "quantity": "1"
+                  },
+                  {
+                    "policy": "c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0",
+                    "name": "4e49474854",
+                    "quantity": "1000000000"
+                  }
+                ]
+              },
+              "datum": {
+                "owner": {
+                  "VerificationKey": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a"
+                },
+                "pool_id": "b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0",
+                "reward_address": "d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0",
+                "return_address": {
+                  "payment": {
+                    "Script": "1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b"
+                  },
+                  "stake": null
+                },
+                "unbond_at": "1800000000000",
+                "attributes": []
+              }
+            }
+          }
+        ],
+        "reference_inputs": [],
+        "outputs": [
+          {
+            "address": {
+              "payment": {
+                "Script": "1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b"
+              },
+              "stake": null
+            },
+            "value": {
+              "lovelace": "2000000",
+              "assets": [
+                {
+                  "policy": "c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0",
+                  "name": "4e49474854",
+                  "quantity": "1000000000"
+                }
+              ]
+            },
+            "datum": null
+          }
+        ],
+        "mint": [
+          {
+            "policy": "5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e",
+            "name": "",
+            "quantity": "-1"
+          }
+        ],
+        "withdrawals": [
+          {
+            "credential": {
+              "Script": "5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e"
+            },
+            "amount": "0"
+          },
+          {
+            "credential": {
+              "Script": "1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b"
+            },
+            "amount": "0"
+          }
+        ],
+        "certificates": [],
+        "voters": [],
+        "guardrails": [],
+        "extra_signatories": [],
         "validity": {
           "lower": "1801728001000",
           "upper": "1801728601000"

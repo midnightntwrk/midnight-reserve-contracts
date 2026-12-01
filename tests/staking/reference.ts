@@ -55,7 +55,11 @@ export type DelegationLock = {
   owner: Credential;
   pool_id: Hex;
   reward_address: Hex;
-  /** The Cardano address that receives the cNIGHT at an Unlock (MIP #421, rule 4). */
+  /**
+   * The Cardano address that receives the cNIGHT at an Unlock (MIP #421, rule 4). Its payment
+   * credential may also authorize an Unbond, an Unlock, and an Update that changes only
+   * return_address (rule 5).
+   */
   return_address: Address;
   unbond_at: string | null;
   attributes: Pairs<unknown>;
@@ -289,11 +293,23 @@ export function checkStaking(
         !authorizes(tx, before.return_address.payment))
     )
       failed.add(3);
-    if (before === null || !authorizes(tx, before.owner)) failed.add(5);
+    // Rule 5: the owner, or the input return address's payment credential alone for an Update
+    // that changes only return_address (user decision 11-30).
+    if (
+      before === null ||
+      after === null ||
+      !(
+        authorizes(tx, before.owner) ||
+        (authorizes(tx, before.return_address.payment) &&
+          same({ ...before, return_address: after.return_address }, after) &&
+          cnight(output.value) === cnight(input.value))
+      )
+    )
+      failed.add(5);
   } else if (redeemer === "Unbond") {
     // Rule 3: an Unbond sets unbond_at from None to exactly the validity upper bound and changes
-    // nothing else but its ADA, which may rise to the new min-UTxO and never falls; the lock is
-    // outputs[0].
+    // nothing else but its ADA, which keeps at least lock_deposit_lovelace, as at an Update (user
+    // decision 12-01); the lock is outputs[0].
     const before = input.datum;
     const after = output.datum;
     const upper = tx.validity.upper;
@@ -319,8 +335,7 @@ export function checkStaking(
       after.unbond_at === null ||
       upper === null ||
       BigInt(after.unbond_at) !== BigInt(upper) ||
-      // The token and the cNIGHT stay the same; the ADA may only rise.
-      BigInt(output.value.lovelace) < BigInt(input.value.lovelace) ||
+      // The token and the cNIGHT stay the same.
       assets(output.value) !== assets(input.value) ||
       !same(before.owner, after.owner) ||
       !same(before.pool_id, after.pool_id) ||
@@ -329,7 +344,15 @@ export function checkStaking(
       !same(before.attributes, after.attributes)
     )
       failed.add(3);
-    if (before === null || !authorizes(tx, before.owner)) failed.add(5);
+    // Rule 5: the owner or the input return address's payment credential (user decision 11-30).
+    if (
+      before === null ||
+      !(
+        authorizes(tx, before.owner) ||
+        authorizes(tx, before.return_address.payment)
+      )
+    )
+      failed.add(5);
   } else {
     // Unlock (the MIP's Remove, renamed by the user 2026-11-13): rule 4, Burn.
     const lock = input.datum;
@@ -357,7 +380,15 @@ export function checkStaking(
         cnight(payout.value) < cnight(input.value))
     )
       failed.add(4);
-    if (lock === null || !authorizes(tx, lock.owner)) failed.add(5);
+    // Rule 5: the owner or the input return address's payment credential (user decision 11-30).
+    if (
+      lock === null ||
+      !(
+        authorizes(tx, lock.owner) ||
+        authorizes(tx, lock.return_address.payment)
+      )
+    )
+      failed.add(5);
   }
   return verdict(failed);
 }
