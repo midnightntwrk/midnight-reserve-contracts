@@ -16,13 +16,15 @@ use utils_v2.{find_key, foldr, has_key}
 
 /// The inline datum of a delegation lock.
 pub type DelegationLock {
-  /// The key or script that authorizes every change (rule 5); never changed.
+  /// The key or script that authorizes every action (rule 5); never changed.
   owner: Credential,
   /// The id of the pool the cNIGHT backs.
   pool_id: ByteArray,
   /// The Midnight address that claims the rewards.
   reward_address: ByteArray,
-  /// The Cardano address that receives the cNIGHT at an Unlock (rule 4).
+  /// The Cardano address that receives the cNIGHT at an Unlock (rule 4). Its payment
+  /// credential may also authorize an Unbond, an Unlock, and an Update that changes only
+  /// return_address (rule 5).
   return_address: Address,
   /// The POSIX time of the unbond in milliseconds; None while the lock stakes.
   unbond_at: Option<Int>,
@@ -95,197 +97,228 @@ validator night_staking {
             },
           )
 
-        let owner =
-          when action is {
-            Lock -> {
-              expect None = spent
+        when action is {
+          Lock -> {
+            expect None = spent
 
-              expect [output, ..rest] = outputs
+            expect [output, ..rest] = outputs
 
-              let Pair(_, tokens) =
-                mint
-                  |> to_dict
-                  |> to_pairs
-                  |> must_find(fn(pair) { pair.1st == own_hash })
+            let Pair(_, tokens) =
+              mint
+                |> to_dict
+                |> to_pairs
+                |> must_find(fn(pair) { pair.1st == own_hash })
 
-              // Rule 1, Mint.
-              expect [Pair("", 1)] = to_pairs(tokens)
+            // Rule 1, Mint.
+            expect [Pair("", 1)] = to_pairs(tokens)
 
-              // Rule 7, Withdrawal: the lock is the first output.
-              expect and {
-                  output.address.payment_credential == own_cred,
-                  no_script_output(rest, own_hash),
-                }
+            // Rule 7, Withdrawal: the lock is the first output.
+            expect and {
+                output.address.payment_credential == own_cred,
+                no_script_output(rest, own_hash),
+              }
 
-              let lock, _, _ <- lock_output(output, own_hash)
+            let lock, _, _ <- lock_output(output, own_hash)
 
-              // Rule 2, Output: a new lock is not unbonding.
-              expect None = lock.unbond_at
+            // Rule 2, Output: a new lock is not unbonding.
+            expect None = lock.unbond_at
 
-              // Rule 2, Output.
-              expect pool_registered(reference_inputs, lock.pool_id)
+            // Rule 2, Output.
+            expect pool_registered(reference_inputs, lock.pool_id)
 
-              lock.owner
-            }
+            // Rule 5, Owner authorization.
+            check_auth(lock.owner, extra_signatories, withdrawals)
+          }
 
-            Update -> {
-              expect Some(input) = spent
+          Update -> {
+            expect Some(input) = spent
 
-              expect [output, ..rest] = outputs
+            expect [output, ..rest] = outputs
 
-              // Rule 7, Withdrawal: the new lock is the first output, and nothing is
-              // minted.
-              expect None = find_key(mint |> to_dict |> to_pairs, own_hash)
+            // Rule 7, Withdrawal: the new lock is the first output, and nothing is
+            // minted.
+            expect None = find_key(mint |> to_dict |> to_pairs, own_hash)
 
-              expect and {
-                  output.address.payment_credential == own_cred,
-                  no_script_output(rest, own_hash),
-                }
+            expect and {
+                output.address.payment_credential == own_cred,
+                no_script_output(rest, own_hash),
+              }
 
-              expect InlineDatum(datum) = input.datum
+            expect InlineDatum(datum) = input.datum
 
-              expect before: DelegationLock = datum
+            expect before: DelegationLock = datum
 
-              let _, cnight_before <- lock_value(input.value, own_hash)
+            let _, cnight_before <- lock_value(input.value, own_hash)
 
-              let after, _, cnight_after <- lock_output(output, own_hash)
+            let after, _, cnight_after <- lock_output(output, own_hash)
 
-              // Rule 3, Output.
-              expect and {
-                  before.unbond_at == None,
-                  after.unbond_at == None,
-                  after.owner == before.owner,
-                  cnight_after >= cnight_before,
-                  or {
-                    after.return_address == before.return_address,
-                    check_auth(
-                      before.return_address.payment_credential,
-                      extra_signatories,
-                      withdrawals,
-                    ),
-                  },
-                  // Rule 3, Output: only a change of pool_id reads a pool's node.
-                  or {
-                    after.pool_id == before.pool_id,
-                    pool_registered(reference_inputs, after.pool_id),
-                  },
-                }
+            // Rule 3, Output.
+            expect and {
+                before.unbond_at == None,
+                after.unbond_at == None,
+                after.owner == before.owner,
+              }
 
-              before.owner
-            }
-
-            Unbond -> {
-              expect Some(input) = spent
-
-              expect [output, ..rest] = outputs
-
-              // Rule 7, Withdrawal: the unbonding lock is the first output, and nothing
-              // is minted.
-              expect None = find_key(mint |> to_dict |> to_pairs, own_hash)
-
-              expect and {
-                  output.address.payment_credential == own_cred,
-                  no_script_output(rest, own_hash),
-                }
-
-              expect InlineDatum(datum) = input.datum
-
-              expect before: DelegationLock = datum
-
-              let ada_before, cnight_before <- lock_value(input.value, own_hash)
-
-              let
-                after,
-                ada_after,
-                cnight_after,
-              <- lock_output(output, own_hash)
-
-              expect Finite(upper) = validity_range.upper_bound.bound_type
-
-              expect Some(t) = after.unbond_at
-
-              // Rule 3, Output: the larger datum may need more ADA, so only the ADA may
-              // change.
-              expect and {
-                  before.unbond_at == None,
-                  t == upper,
-                  after == DelegationLock {
-                    owner: before.owner,
-                    pool_id: before.pool_id,
-                    reward_address: before.reward_address,
-                    return_address: before.return_address,
-                    unbond_at: Some(t),
-                    attributes: before.attributes,
-                  },
-                  cnight_after == cnight_before,
-                  ada_after >= ada_before,
-                }
-
-              before.owner
-            }
-
-            Unlock -> {
-              expect Some(input) = spent
-
-              let Pair(_, tokens) =
-                mint
-                  |> to_dict
-                  |> to_pairs
-                  |> must_find(fn(pair) { pair.1st == own_hash })
-
-              // Rule 7, Withdrawal: no output stays at the address.
-              expect no_script_output(outputs, own_hash)
-
-              expect InlineDatum(datum) = input.datum
-
-              expect before: DelegationLock = datum
-
-              let _, cnight_before <- lock_value(input.value, own_hash)
-
-              // Rule 4, Burn.
-              expect and {
-                  to_pairs(tokens) == [Pair("", -1)],
-                  or {
-                    cnight_before == 0,
-                    when before.unbond_at is {
-                      Some(t) ->
-                        when validity_range.lower_bound.bound_type is {
-                          Finite(lower) ->
-                            t <= lower - config.unbonding_delay_ms
-                          _ -> False
-                        }
-                      None -> False
-                    },
-                  },
-                }
-
-              // Rule 4, payout: the first output.
-              expect or {
-                  cnight_before == 0,
-                  {
-                    expect [Output { address, value, .. }, ..] = outputs
-
-                    expect [Pair("", _),
-                      Pair(cnight_policy, cnight_tokens)] =
-                      value |> to_dict |> to_pairs
-
-                    expect [Pair(cnight_name, cnight)] = to_pairs(cnight_tokens)
-
-                    and {
-                      address == before.return_address,
-                      cnight_policy == config.cnight_policy,
-                      cnight_name == config.cnight_name,
-                      cnight >= cnight_before,
-                    }
-                  },
-                }
-
-              before.owner
+            // Rule 5, Owner authorization.
+            or {
+              // The owner may re-point the lock, add cNIGHT and change reward_address
+              // and attributes; return_address changes only if its payment credential
+              // authorizes too.
+              and {
+                check_auth(before.owner, extra_signatories, withdrawals),
+                cnight_after >= cnight_before,
+                or {
+                  after.return_address == before.return_address,
+                  check_auth(
+                    before.return_address.payment_credential,
+                    extra_signatories,
+                    withdrawals,
+                  ),
+                },
+                // Rule 3, Output: only a change of pool_id reads a pool's node.
+                or {
+                  after.pool_id == before.pool_id,
+                  pool_registered(reference_inputs, after.pool_id),
+                },
+              },
+              // The return address's payment credential alone rotates return_address and
+              // changes nothing else.
+              and {
+                check_auth(
+                  before.return_address.payment_credential,
+                  extra_signatories,
+                  withdrawals,
+                ),
+                after == DelegationLock {
+                  ..before,
+                  return_address: after.return_address,
+                },
+                cnight_after == cnight_before,
+              },
             }
           }
 
-        // Rule 5, Owner authorization.
-        check_auth(owner, extra_signatories, withdrawals)
+          Unbond -> {
+            expect Some(input) = spent
+
+            expect [output, ..rest] = outputs
+
+            // Rule 7, Withdrawal: the unbonding lock is the first output, and nothing
+            // is minted.
+            expect None = find_key(mint |> to_dict |> to_pairs, own_hash)
+
+            expect and {
+                output.address.payment_credential == own_cred,
+                no_script_output(rest, own_hash),
+              }
+
+            expect InlineDatum(datum) = input.datum
+
+            expect before: DelegationLock = datum
+
+            let _, cnight_before <- lock_value(input.value, own_hash)
+
+            let after, _, cnight_after <- lock_output(output, own_hash)
+
+            expect Finite(upper) = validity_range.upper_bound.bound_type
+
+            expect Some(t) = after.unbond_at
+
+            // Rule 3, Output: only the ADA may change, and lock_output keeps it at least
+            // lock_deposit_lovelace, as at an Update.
+            expect and {
+                before.unbond_at == None,
+                t == upper,
+                after == DelegationLock {
+                  owner: before.owner,
+                  pool_id: before.pool_id,
+                  reward_address: before.reward_address,
+                  return_address: before.return_address,
+                  unbond_at: Some(t),
+                  attributes: before.attributes,
+                },
+                cnight_after == cnight_before,
+              }
+
+            // Rule 5, Owner authorization: the owner or the return address's payment
+            // credential.
+            or {
+              check_auth(before.owner, extra_signatories, withdrawals),
+              check_auth(
+                before.return_address.payment_credential,
+                extra_signatories,
+                withdrawals,
+              ),
+            }
+          }
+
+          Unlock -> {
+            expect Some(input) = spent
+
+            let Pair(_, tokens) =
+              mint
+                |> to_dict
+                |> to_pairs
+                |> must_find(fn(pair) { pair.1st == own_hash })
+
+            // Rule 7, Withdrawal: no output stays at the address.
+            expect no_script_output(outputs, own_hash)
+
+            expect InlineDatum(datum) = input.datum
+
+            expect before: DelegationLock = datum
+
+            let _, cnight_before <- lock_value(input.value, own_hash)
+
+            // Rule 4, Burn.
+            expect and {
+                to_pairs(tokens) == [Pair("", -1)],
+                or {
+                  cnight_before == 0,
+                  when before.unbond_at is {
+                    Some(t) ->
+                      when validity_range.lower_bound.bound_type is {
+                        Finite(lower) -> t <= lower - config.unbonding_delay_ms
+                        _ -> False
+                      }
+                    None -> False
+                  },
+                },
+              }
+
+            // Rule 4, payout: the first output.
+            expect or {
+                cnight_before == 0,
+                {
+                  expect [Output { address, value, .. }, ..] = outputs
+
+                  expect [Pair("", _),
+                    Pair(cnight_policy, cnight_tokens)] =
+                    value |> to_dict |> to_pairs
+
+                  expect [Pair(cnight_name, cnight)] = to_pairs(cnight_tokens)
+
+                  and {
+                    address == before.return_address,
+                    cnight_policy == config.cnight_policy,
+                    cnight_name == config.cnight_name,
+                    cnight >= cnight_before,
+                  }
+                },
+              }
+
+            // Rule 5, Owner authorization: the owner or the return address's payment
+            // credential.
+            or {
+              check_auth(before.owner, extra_signatories, withdrawals),
+              check_auth(
+                before.return_address.payment_credential,
+                extra_signatories,
+                withdrawals,
+              ),
+            }
+          }
+        }
       }
 
       // Rule 8, Certificates.

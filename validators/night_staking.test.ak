@@ -558,8 +558,9 @@ fn updates_under(
   )
 }
 
-// Return address (rule 3): an Update changes return_address only under the input return
-// address's payment credential, and still under the owner.
+// Return address (rule 3): the owner changes return_address only under the input return
+// address's payment credential too; that credential alone may change return_address and
+// nothing else.
 
 test update_changes_return_address_under_owner_alone() fail {
   updates_under(
@@ -579,7 +580,7 @@ test update_changes_return_address_under_owner_and_return_key() {
   )
 }
 
-test update_changes_return_address_under_return_key_alone() fail {
+test update_rotates_return_address_under_return_key_alone() {
   updates_under(
     staking,
     DelegationLock { ..staking, return_address: other_returns },
@@ -636,6 +637,82 @@ test update_changes_script_return_address_without_its_withdrawal() fail {
     before,
     DelegationLock { ..before, return_address: other_returns },
     [key, return_script],
+    [],
+  )
+}
+
+test update_rotates_script_return_address_with_its_withdrawal_alone() {
+  let before =
+    DelegationLock {
+      ..staking,
+      return_address: Address(Script(return_script), None),
+    }
+  updates_under(
+    before,
+    DelegationLock { ..before, return_address: other_returns },
+    [],
+    [Pair(Script(return_script), 0)],
+  )
+}
+
+test update_under_return_key_alone_changes_pool_id() fail {
+  updates_under(
+    staking,
+    DelegationLock {
+      ..staking,
+      return_address: other_returns,
+      pool_id: other_pool,
+    },
+    [return_key],
+    [],
+  )
+}
+
+test update_under_return_key_alone_changes_reward_address() fail {
+  updates_under(
+    staking,
+    DelegationLock {
+      ..staking,
+      return_address: other_returns,
+      reward_address: other_reward,
+    },
+    [return_key],
+    [],
+  )
+}
+
+test update_under_return_key_alone_changes_attributes() fail {
+  let one: Data = 1
+  updates_under(
+    staking,
+    DelegationLock {
+      ..staking,
+      return_address: other_returns,
+      attributes: [Pair("a", one)],
+    },
+    [return_key],
+    [],
+  )
+}
+
+test update_under_return_key_alone_adds_cnight() fail {
+  let tx =
+    update_tx(
+      lock_input(deposit, 1_000, staking),
+      lock_output(
+        deposit,
+        1_001,
+        DelegationLock { ..staking, return_address: other_returns },
+      ),
+    )
+  withdraw(Transaction { ..tx, extra_signatories: [return_key] })
+}
+
+test update_under_return_key_alone_rotates_unbonding_lock() fail {
+  updates_under(
+    unbonding,
+    DelegationLock { ..unbonding, return_address: other_returns },
+    [return_key],
     [],
   )
 }
@@ -765,11 +842,20 @@ test unbond_with_more_ada() {
   )
 }
 
-test unbond_with_less_ada() fail {
+test unbond_with_less_ada() {
   withdraw(
     unbond_tx(
       lock_input(deposit + 100_000, 1_000, staking),
-      lock_output(deposit + 99_999, 1_000, unbonding),
+      lock_output(deposit, 1_000, unbonding),
+    ),
+  )
+}
+
+test unbond_below_deposit() fail {
+  withdraw(
+    unbond_tx(
+      lock_input(deposit + 100_000, 1_000, staking),
+      lock_output(deposit - 1, 1_000, unbonding),
     ),
   )
 }
@@ -1014,7 +1100,8 @@ test unlock_with_token_left_at_address() fail {
   )
 }
 
-// Authorization (rule 5).
+// Authorization (rule 5): the owner, or for an Unbond and an Unlock the payment credential
+// of the input's return address.
 
 test lock_without_owner_signature() fail {
   let tx =
@@ -1040,6 +1127,50 @@ test update_without_owner_signature() fail {
 test unlock_without_owner_signature() fail {
   let tx = unlock_tx(lock_input(deposit, 0, staking), t)
   withdraw(Transaction { ..tx, extra_signatories: [] })
+}
+
+test unbond_under_return_key_alone() {
+  let tx =
+    unbond_tx(
+      lock_input(deposit, 1_000, staking),
+      lock_output(deposit, 1_000, unbonding),
+    )
+  withdraw(Transaction { ..tx, extra_signatories: [return_key] })
+}
+
+test unbond_signed_by_another_key() fail {
+  let tx =
+    unbond_tx(
+      lock_input(deposit, 1_000, staking),
+      lock_output(deposit, 1_000, unbonding),
+    )
+  withdraw(Transaction { ..tx, extra_signatories: [other_key] })
+}
+
+test unlock_under_return_key_alone() {
+  let tx = unlock_tx(lock_input(deposit, 1_000, unbonding), t + delay)
+  withdraw(Transaction { ..tx, extra_signatories: [return_key] })
+}
+
+test unlock_signed_by_another_key() fail {
+  let tx = unlock_tx(lock_input(deposit, 1_000, unbonding), t + delay)
+  withdraw(Transaction { ..tx, extra_signatories: [other_key] })
+}
+
+test unlock_script_return_address_with_its_withdrawal() {
+  let lock =
+    DelegationLock {
+      ..staking,
+      return_address: Address(Script(return_script), None),
+    }
+  let tx = unlock_tx(lock_input(deposit, 0, lock), t)
+  withdraw(
+    Transaction {
+      ..tx,
+      extra_signatories: [],
+      withdrawals: [Pair(Script(return_script), 0), Pair(Script(own), 0)],
+    },
+  )
 }
 
 test lock_script_owner_with_its_withdrawal() {
