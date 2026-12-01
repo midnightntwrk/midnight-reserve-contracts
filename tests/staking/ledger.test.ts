@@ -65,7 +65,9 @@ const [INIT, , CREATE_ONE_ANCHOR, UPDATE, DEACTIVATE] = [
   3n,
   4n,
 ].map((i) => constr(i));
-const [LOCK, , UNBOND, UNLOCK] = [0n, 1n, 2n, 3n].map((i) => constr(i));
+const [LOCK, UPDATE_LOCK, UNBOND, UNLOCK] = [0n, 1n, 2n, 3n].map((i) =>
+  constr(i),
+);
 /** A redeemer the gates and the always-true scripts do not read. */
 const ANY = constr(0n);
 
@@ -307,29 +309,32 @@ describe("night_registration and night_staking on the ledger", () => {
         PlutusData.fromCore(nodeDatum({ Registration: updated })),
       );
 
-      // Diagram 2: a lock of 1,000 NIGHT behind the pool, reading its node.
-      const returns = PaymentAddress(
-        addressFromCredential(
-          NetworkId.Testnet,
-          Credential.fromCore({
-            hash: Hash28ByteBase16(coldKey),
-            type: CredentialType.KeyHash,
-          }),
-        ).toBech32(),
-      );
+      // Diagram 2: a lock of 1,000 NIGHT behind the pool, reading its node. Its return address
+      // is the holder's key, apart from the owner's.
+      const keyOf = async (label: string) => {
+        await emulator.fund(label);
+        return (await emulator.addressOf(label))
+          .asBase()!
+          .getPaymentCredential().hash;
+      };
+      const holderKey = await keyOf("holder");
+      const vaultKey = await keyOf("vault");
       const lock: DelegationLock = {
         owner: { VerificationKey: coldKey },
         pool_id: coldKey,
         reward_address: "ee".repeat(32),
-        return_address: { payment: { VerificationKey: coldKey }, stake: null },
+        return_address: {
+          payment: { VerificationKey: holderKey },
+          stake: null,
+        },
         unbond_at: null,
         attributes: [],
       };
-      const lockOutput = (datum: DelegationLock) =>
+      const lockOutput = (datum: DelegationLock, coins = 3_000_000n) =>
         TransactionOutput.fromCore({
           address: scriptAddress(staking),
           value: {
-            coins: 3_000_000n,
+            coins,
             assets: new Map([
               [AssetId(staking.hash()), 1n],
               [NIGHT, 1_000n],
@@ -359,70 +364,113 @@ describe("night_registration and night_staking on the ledger", () => {
           .addOutput(lockOutput(lock)),
       );
 
-      // Diagram 4: unbond at the validity upper bound.
+      // Diagram 3: the holder's key alone, without the owner, moves the return address to the
+      // vault's key and changes nothing else.
+      const rotated: DelegationLock = {
+        ...lock,
+        return_address: { payment: { VerificationKey: vaultKey }, stake: null },
+      };
+      await emulator.as("holder", async (holder) =>
+        emulator.expectValidTransaction(
+          holder,
+          holder
+            .newTransaction()
+            .addInput(
+              await utxoWithDatum(
+                holder,
+                staking,
+                PlutusData.fromCore(lockDatum(lock)),
+              ),
+              ANY,
+            )
+            .addRequiredSigner(Ed25519KeyHashHex(holderKey))
+            .addWithdrawal(rewardAccount(staking), 0n, UPDATE_LOCK)
+            .provideScript(staking)
+            .addOutput(lockOutput(rotated)),
+        ),
+      );
+
+      // Diagram 4: the vault's key alone unbonds at the validity upper bound and takes 1 ADA
+      // out, down to lock_deposit_lovelace.
       const until = emulator.clock.slot + 600;
       const unbondAt = emulator.slotToUnix(Slot(until));
       const unbonding: DelegationLock = {
-        ...lock,
+        ...rotated,
         unbond_at: String(unbondAt),
       };
-      await emulator.expectValidTransaction(
-        blaze,
-        blaze
-          .newTransaction()
-          .addInput(
-            await utxoWithDatum(
-              blaze,
-              staking,
-              PlutusData.fromCore(lockDatum(lock)),
-            ),
-            ANY,
-          )
-          .addRequiredSigner(Ed25519KeyHashHex(coldKey))
-          .addWithdrawal(rewardAccount(staking), 0n, UNBOND)
-          .provideScript(staking)
-          .setValidUntil(Slot(until))
-          .addOutput(lockOutput(unbonding)),
+      await emulator.as("vault", async (vault) =>
+        emulator.expectValidTransaction(
+          vault,
+          vault
+            .newTransaction()
+            .addInput(
+              await utxoWithDatum(
+                vault,
+                staking,
+                PlutusData.fromCore(lockDatum(rotated)),
+              ),
+              ANY,
+            )
+            .addRequiredSigner(Ed25519KeyHashHex(vaultKey))
+            .addWithdrawal(rewardAccount(staking), 0n, UNBOND)
+            .provideScript(staking)
+            .setValidUntil(Slot(until))
+            .addOutput(lockOutput(unbonding, 2_000_000n)),
+        ),
       );
 
-      // Diagram 5: once UNBONDING_DELAY has passed, the NIGHT goes back to the return address,
-      // as the first output. Without the withdrawal, night_staking's spend gate refuses it: the
-      // lock is the only script input, and the gate returns false with no withdrawal from
-      // night_staking.
+      // Diagram 5: once UNBONDING_DELAY has passed, the vault's key alone unlocks, and the NIGHT
+      // goes to the return address as the first output. Without the withdrawal, night_staking's
+      // spend gate refuses it: the lock is the only script input, and the gate returns false
+      // with no withdrawal from night_staking.
       emulator.stepForwardToUnix(unbondAt + UNBONDING_DELAY_MS + 1_000);
-      const unlock = async () =>
-        blaze
-          .newTransaction()
-          .addInput(
-            await utxoWithDatum(
-              blaze,
-              staking,
-              PlutusData.fromCore(lockDatum(unbonding)),
-            ),
-            ANY,
-          )
-          .addMint(
-            PolicyId(staking.hash()),
-            new Map([[AssetName(""), -1n]]),
-            ANY,
-          )
-          .addRequiredSigner(Ed25519KeyHashHex(coldKey))
-          .provideScript(staking)
-          .setValidFrom(Slot(emulator.clock.slot))
-          .addOutput(
-            TransactionOutput.fromCore({
-              address: returns,
-              value: { coins: 2_000_000n, assets: new Map([[NIGHT, 1_000n]]) },
-            }),
-          );
-      await emulator.expectScriptFailure(
-        await unlock(),
-        refusal("Spend", "Validator returned false"),
+      const returns = PaymentAddress(
+        addressFromCredential(
+          NetworkId.Testnet,
+          Credential.fromCore({
+            hash: Hash28ByteBase16(vaultKey),
+            type: CredentialType.KeyHash,
+          }),
+        ).toBech32(),
       );
-      await emulator.expectValidTransaction(
-        blaze,
-        (await unlock()).addWithdrawal(rewardAccount(staking), 0n, UNLOCK),
-      );
+      await emulator.as("vault", async (vault) => {
+        const unlock = async () =>
+          vault
+            .newTransaction()
+            .addInput(
+              await utxoWithDatum(
+                vault,
+                staking,
+                PlutusData.fromCore(lockDatum(unbonding)),
+              ),
+              ANY,
+            )
+            .addMint(
+              PolicyId(staking.hash()),
+              new Map([[AssetName(""), -1n]]),
+              ANY,
+            )
+            .addRequiredSigner(Ed25519KeyHashHex(vaultKey))
+            .provideScript(staking)
+            .setValidFrom(Slot(emulator.clock.slot))
+            .addOutput(
+              TransactionOutput.fromCore({
+                address: returns,
+                value: {
+                  coins: 2_000_000n,
+                  assets: new Map([[NIGHT, 1_000n]]),
+                },
+              }),
+            );
+        await emulator.expectScriptFailure(
+          await unlock(),
+          refusal("Spend", "Validator returned false"),
+        );
+        await emulator.expectValidTransaction(
+          vault,
+          (await unlock()).addWithdrawal(rewardAccount(staking), 0n, UNLOCK),
+        );
+      });
 
       // Diagram 9: the pool leaves the pool list; the Tail is its pool anchor. Without the
       // withdrawal, night_registration's spend gate refuses it: the node and the Tail are the
