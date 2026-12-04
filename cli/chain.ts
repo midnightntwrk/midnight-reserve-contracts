@@ -9,7 +9,7 @@ import {
   type NetworkId,
   type ProtocolParameters,
   type Script,
-  type Transaction,
+  Transaction,
   type TransactionId,
   type TransactionUnspentOutput,
 } from "@blaze-cardano/core";
@@ -21,6 +21,7 @@ import {
   Duration,
   Effect,
   Layer,
+  Option,
   Redacted,
   Result,
   Schedule,
@@ -203,6 +204,20 @@ const make = (provider: BlazeProvider) => {
           (error) => error.retryable && error.reason !== "Timeout",
         ),
       ),
+    evaluate:
+      provider instanceof Kupmios
+        ? Option.some(
+            (tx: Transaction, known: readonly TransactionUnspentOutput[]) =>
+              Effect.asVoid(
+                // A copy: Blaze writes Ogmios's budgets into the redeemers it evaluates.
+                call("evaluateTransaction", (p) =>
+                  p.evaluateTransaction(Transaction.fromCbor(tx.toCbor()), [
+                    ...known,
+                  ]),
+                ),
+              ),
+          )
+        : Option.none(),
     submit: (tx: Transaction) =>
       call("postTransactionToChain", (p) => p.postTransactionToChain(tx)),
     isConfirmed: (txId: TransactionId) =>
@@ -382,6 +397,13 @@ export class Provider extends Context.Service<
     readonly unspentOutputs: (
       address: Address,
     ) => Effect.Effect<TransactionUnspentOutput[], ConfigError | ProviderError>;
+    /** The chain service's evaluation of a transaction against the ledger (Ogmios on Kupmios), `known` resolving inputs an earlier transaction of the command makes; None on the emulator. */
+    readonly evaluate: Option.Option<
+      (
+        tx: Transaction,
+        known: readonly TransactionUnspentOutput[],
+      ) => Effect.Effect<void, ProviderError>
+    >;
     /** Post a signed transaction once (no retry). */
     readonly submit: (
       tx: Transaction,

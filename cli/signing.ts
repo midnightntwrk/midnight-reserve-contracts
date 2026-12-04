@@ -19,6 +19,7 @@ import {
   initCrypto,
   Transaction,
   type TransactionId,
+  type TransactionUnspentOutput,
   TransactionWitnessSet,
   TxCBOR,
   VkeyWitness,
@@ -41,6 +42,7 @@ import {
   type ProviderError,
   renderError,
   SubmitError,
+  TxBuildError,
 } from "./errors";
 import { readJsonFile } from "./input";
 import { type KeyGroup, Keys, type PrivateKey } from "./keys";
@@ -320,7 +322,52 @@ export const witnessCount = (signer: Signer, required: number): number =>
     ? signer.groups.reduce((n, { keys }) => n + keys.length, 0)
     : required);
 
-/** Compile a plan in its context, reported as the reference CLI reports it: a local check when the plan spends, references or offers UTxOs, and the transaction id. The file write that follows (signAndWrite, writeTransaction) ends the same output. */
+/**
+ * The chain check after the local one: the chain service (Ogmios under
+ * Kupmios) evaluates the transaction against the ledger, `known` resolving
+ * inputs that an earlier, unsubmitted transaction of the command makes.
+ * Only an unavailable service is skipped, with a warning: none configured
+ * (the emulator), a timeout, a connection failure, 429 or 5xx. An answer
+ * that refuses the transaction (UnknownInputs, a script failure) is a
+ * TxBuildError, so nothing goes out for signing.
+ */
+export const chainCheck = (
+  command: string,
+  tx: Transaction,
+  known: readonly TransactionUnspentOutput[],
+) =>
+  Effect.gen(function* () {
+    const { evaluate } = yield* Provider;
+    if (Option.isNone(evaluate)) {
+      return yield* Effect.logWarning(
+        "No chain service to evaluate the transaction on; chain check skipped",
+      );
+    }
+    const output = yield* Output;
+    yield* output.log("  Evaluating transaction on the chain service...");
+    const evaluated = yield* Effect.result(evaluate.value(tx, known));
+    if (Result.isSuccess(evaluated)) {
+      return yield* output.success("Chain evaluation passed");
+    }
+    const error = evaluated.failure;
+    if (
+      error.retryable ||
+      String(error.cause).includes("WebSocket connection closed")
+    ) {
+      return yield* Effect.logWarning(
+        `The chain service did not answer (${renderError(error)}); chain check skipped`,
+      );
+    }
+    return yield* new TxBuildError({
+      command,
+      traces: [],
+      cause: new Error(
+        `the chain service refused the transaction: ${renderError(error)}`,
+      ),
+    });
+  });
+
+/** Compile a plan in its context, reported as the reference CLI reports it: a local check when the plan spends, references or offers UTxOs, then the chain check when the transaction runs a script, and the transaction id. The file write that follows (signAndWrite, writeTransaction) ends the same output. */
 export const compileReported = <Resolved>(
   plan: TxPlan,
   ctx: PlanningContext<Resolved>,
@@ -333,6 +380,32 @@ export const compileReported = <Resolved>(
     if (checked) yield* output.log("  Testing transaction locally (UPLC)...");
     const tx = yield* compile(plan, ctx);
     if (checked) yield* output.success("Local UPLC test passed");
+    if (tx.witnessSet().redeemers() !== undefined) {
+      const body = tx.body();
+      const used = new Set(
+        [
+          ...body.inputs().values(),
+          ...(body.referenceInputs()?.values() ?? []),
+          ...(body.collateral()?.values() ?? []),
+        ].map((input) => `${input.transactionId()}#${input.index()}`),
+      );
+      const known = new Map(
+        [
+          ...plan.spends.map((spend) => spend.utxo),
+          ...plan.references,
+          ...plan.collateral,
+          ...ctx.wallet.utxos,
+        ].map((utxo) => [
+          `${utxo.input().transactionId()}#${utxo.input().index()}`,
+          utxo,
+        ]),
+      );
+      yield* chainCheck(
+        ctx.command,
+        tx,
+        [...known].flatMap(([ref, utxo]) => (used.has(ref) ? [utxo] : [])),
+      );
+    }
     yield* output.success(`Transaction built: ${tx.getId()}`);
     return tx;
   });

@@ -37,10 +37,17 @@ apply RecordUpdate ─► write the file (signed with Keys when asked) ─► su
   size the transaction will have with its vkey witnesses. Blaze changes
   the objects it is given, so compile hands it CBOR copies: compiling the
   same plan and context twice gives the same transaction.
+- `compileReported` (cli/signing.ts) then runs the chain check on a
+  transaction that runs a script: the chain service, Ogmios under Kupmios,
+  evaluates it against the ledger, with the inputs an earlier transaction
+  of the same command makes passed along. It is skipped with a warning only
+  when no service is configured (the emulator) or the service does not
+  answer (a timeout, a connection failure, 429 or 5xx); a rejection is a
+  `TxBuildError`, so nothing is written for signing.
 - Chained transactions (deploy, deploy-staging-track) are a fold: each is
   planned and compiled in the context the previous one leaves
   (`afterTransaction`: the wallet without what it spent, with the change
-  it paid back), with no chain read in between.
+  it paid back), with no chain read in between apart from the chain check.
 - Reads are not cached: a run makes a handful of reads, each on use. The
   one provider connection of a run is shared.
 
