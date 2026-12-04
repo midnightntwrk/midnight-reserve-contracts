@@ -32,7 +32,6 @@ import {
   Option,
   Result,
 } from "effect";
-import { HttpClient } from "effect/http";
 import { Provider } from "../cli/chain";
 import { DeployedScripts, DeployerAddress, Profile } from "../cli/config";
 import { ContractResolver } from "../cli/contracts/resolver";
@@ -114,12 +113,7 @@ const setup = Effect.gen(function* () {
   }
   const output = captureOutput();
   const layer = Layer.mergeAll(
-    Layer.provide(
-      Provider.over(new EmulatorProvider(emulator)),
-      Layer.succeed(HttpClient.HttpClient)(
-        HttpClient.make(() => Effect.die("no HTTP in this test")),
-      ),
-    ),
+    Provider.over(new EmulatorProvider(emulator)),
     resolver,
     DeployerAddress.layer("emulator"),
     Keys.layer,

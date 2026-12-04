@@ -37,7 +37,6 @@ import { Emulator, EmulatorProvider } from "@blaze-cardano/emulator";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
 import { ConfigProvider, Effect, Layer, Option, Result } from "effect";
-import { HttpClient } from "effect/http";
 import { Provider } from "../cli/chain";
 import { Keys } from "../cli/keys";
 import {
@@ -524,12 +523,7 @@ describe("submission on the emulator", () => {
       });
       const output = captureOutput();
       const layer = Layer.mergeAll(
-        Layer.provide(
-          Provider.over(provider),
-          Layer.succeed(HttpClient.HttpClient)(
-            HttpClient.make(() => Effect.die("no HTTP in this test")),
-          ),
-        ),
+        Provider.over(provider),
         Keys.layer,
         ConfigProvider.layer(
           ConfigProvider.fromUnknown({ SIGNING_PRIVATE_KEY: DEPLOYER }),

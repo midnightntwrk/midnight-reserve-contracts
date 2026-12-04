@@ -30,7 +30,7 @@ flowchart LR
 - **No Effect `TestClock`**; use `it.live`.
 - **Today:**
   - No test spawns a process: `grep -E 'Bun\.spawn|spawnSync|execSync|execFileSync|child_process'` over `tests/` finds nothing.
-  - No test calls `fetch` or builds a network provider: `grep -E 'fetch\(|new (Blockfrost|Kupmios)'` finds nothing. HTTP is a stub `HttpClient` layer where a program asks for one (e.g. `tests/chain.test.ts`).
+  - No test calls `fetch` or connects to a network provider: `grep -E 'fetch\(|new Blockfrost|Ogmios\.new'` finds nothing. `tests/chain.test.ts` builds its Kupmios over a fake Ogmios client and an unreachable Kupo URL.
 
 ## Layers
 
@@ -106,7 +106,7 @@ Staking gets one later.
 
 - **Preview.** `just build preview` builds against the preview profile (`Justfile:6-7`). #128's live QA (11-17) deployed and ran the commands on preview, each submission with the user's go, then restored the preview record.
 - **Submitting.**
-  - In the CLI the only submit path is `Provider.submit` (`cli/chain.ts:351-352`), reached through `submitTransaction` (`cli/signing.ts:355`) from `sign-and-submit` and `combine-signatures` (`cli/signing.ts:534`, `:694`). CLAUDE.md forbids running either without asking.
+  - In the CLI the only submit path is `Provider.submit` (`cli/chain.ts:240-241`), reached through `submitTransaction` (`cli/signing.ts:355`) from `sign-and-submit` and `combine-signatures` (`cli/signing.ts:534`, `:694`). CLAUDE.md forbids running either without asking.
   - `pi-code/test-plan` also submits to a real network (`pi-code/test-plan/lib/provider.ts:1175`). In its non-interactive mode it auto-confirms each submission when no recorded answer exists (`:1145-1153`).
 - **Local devnet.** `just private-net-up` is on bookmark `beefy-mip-corrections` (its `Justfile:55`, `plans/bridge/07-private-network.md`), not here.
 - `pi-code/test-plan` is an interactive journey runner (`pi-code/test-plan/README.md`). Neither `vp test` nor CI runs it.

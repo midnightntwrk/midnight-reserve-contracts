@@ -26,7 +26,6 @@ import { Emulator, EmulatorProvider } from "@blaze-cardano/emulator";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
 import { ConfigProvider, Effect, Layer, Option } from "effect";
-import { HttpClient } from "effect/http";
 import * as Contracts from "../contract_blueprint";
 import { ensureRegistered, Provider, refuseRegistered } from "../cli/chain";
 import { DeployedScripts, DeployerAddress, Profile } from "../cli/config";
@@ -135,12 +134,7 @@ const setup = ({ registered = () => [], named = () => ({}) }: Seed = {}) =>
     }
     const output = captureOutput();
     const layer = Layer.mergeAll(
-      Layer.provide(
-        Provider.over(new EmulatorProvider(emulator)),
-        Layer.succeed(HttpClient.HttpClient)(
-          HttpClient.make(() => Effect.die("no HTTP in this test")),
-        ),
-      ),
+      Provider.over(new EmulatorProvider(emulator)),
       resolver,
       DeployerAddress.layer("emulator"),
       Keys.layer,

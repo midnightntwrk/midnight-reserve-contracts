@@ -16,7 +16,7 @@ just cli --help             # the commands; just cli <command> --help for one
 ```
 
 Set the environment values the CLI reads in `.env` (`DEPLOYER_ADDRESS`,
-`SIGNING_PRIVATE_KEY`, the Blockfrost keys below, and for governance
+`SIGNING_PRIVATE_KEY`, the Kupo and Ogmios endpoints below, and for governance
 transactions `TECH_AUTH_PRIVATE_KEYS` and `COUNCIL_PRIVATE_KEYS`).
 
 ## Project Structure
@@ -113,18 +113,17 @@ just cli deploy --network preprod      # Uses Cardano Preprod
 just cli info --network mainnet        # Uses Cardano Mainnet
 ```
 
-### API Key Environment Variables
+### Chain Provider Environment Variables
 
-Set the appropriate API key for your target Cardano network:
+Every network except the emulator reads the chain through Kupmios: Kupo for
+UTxOs and Ogmios for parameters, submission and reward-account registration.
+Point both at the target network (`--provider emulator` runs on an empty
+emulator instead):
 
-**Blockfrost (default provider on public networks):**
-- `BLOCKFROST_PREVIEW_API_KEY` - For preview, qanet, govnet, devnet
-- `BLOCKFROST_PREPROD_API_KEY` - For preprod
-- `BLOCKFROST_MAINNET_API_KEY` - For mainnet
-
-**Kupmios (self-hosted, use `--provider kupmios`):**
 - `KUPO_URL` - Kupo endpoint URL
 - `OGMIOS_URL` - Ogmios endpoint URL
+
+Both are read as secrets, so a hosted endpoint may carry its API key in the URL.
 
 ### Deployment Directory Structure
 

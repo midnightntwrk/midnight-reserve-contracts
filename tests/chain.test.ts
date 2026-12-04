@@ -8,225 +8,114 @@ import {
   Value,
 } from "@blaze-cardano/core";
 import { Emulator, EmulatorProvider } from "@blaze-cardano/emulator";
+import type { Unwrapped } from "@blaze-cardano/ogmios";
+import { Kupmios } from "@blaze-cardano/query";
 import { describe, expect, it } from "@effect/vitest";
 import { ConfigProvider, Effect, Layer, Option } from "effect";
-import {
-  HttpClient,
-  HttpClientError,
-  type HttpClientRequest,
-  HttpClientResponse,
-} from "effect/http";
 import { Provider } from "../cli/chain";
-import type { Environment } from "../cli/config";
-import { renderError } from "../cli/errors";
 
-const KEY = "preview-project-id-secret";
-const ACCOUNT = RewardAccount.fromCredential(
-  {
-    type: CredentialType.ScriptHash,
-    hash: Hash28ByteBase16("ab".repeat(28)),
-  },
-  NetworkId.Testnet,
-);
-
-/** What the fake Blockfrost answers to one request: an HTTP status with a JSON body, or a refused connection. */
-type Answer = { readonly status: number; readonly body?: unknown } | "refused";
-
-/** An HttpClient that records each request and gives the answers in order, the last one again once they run out. */
-const fakeBlockfrost = (answers: readonly Answer[]) => {
-  const requests: HttpClientRequest.HttpClientRequest[] = [];
-  const layer = Layer.succeed(HttpClient.HttpClient)(
-    HttpClient.make((request) => {
-      requests.push(request);
-      const answer = answers[Math.min(requests.length, answers.length) - 1];
-      return answer === "refused"
-        ? Effect.fail(
-            new HttpClientError.HttpClientError({
-              reason: new HttpClientError.TransportError({
-                request,
-                cause: Object.assign(new Error("connect ECONNREFUSED"), {
-                  code: "ECONNREFUSED",
-                }),
-              }),
-            }),
-          )
-        : Effect.succeed(
-            HttpClientResponse.fromWeb(
-              request,
-              new Response(JSON.stringify(answer.body ?? {}), {
-                status: answer.status,
-              }),
-            ),
-          );
-    }),
+const HASH = "ab".repeat(28);
+const accountOf = (type: CredentialType) =>
+  RewardAccount.fromCredential(
+    { type, hash: Hash28ByteBase16(HASH) },
+    NetworkId.Testnet,
   );
-  return { requests, layer };
+
+/** A Kupmios over an Ogmios whose reward-account query records its params and gives the answers in order, the last one again once they run out. */
+const fakeOgmios = (answers: readonly (unknown[] | Error)[]) => {
+  const queries: unknown[] = [];
+  const ogmios = {
+    url: "ws://ogmios.invalid",
+    queryLedgerStateRewardAccountSummaries: async (params: unknown) => {
+      queries.push(params);
+      const answer = answers[Math.min(queries.length, answers.length) - 1];
+      if (answer instanceof Error) throw answer;
+      return answer;
+    },
+  } as unknown as Unwrapped.Ogmios;
+  return {
+    queries,
+    layer: Provider.over(new Kupmios("http://kupo.invalid", ogmios)),
+  };
 };
 
-/** The registration read on `environment` with Blockfrost answering `answers`, and the requests it makes. */
-const registration = (
-  answers: readonly Answer[],
-  env: Record<string, string> = { BLOCKFROST_PREVIEW_API_KEY: KEY },
-  environment: Environment = "preview",
-) => {
-  const blockfrost = fakeBlockfrost(answers);
-  const read = Effect.provide(
-    Effect.flatMap(Provider, (provider) =>
-      provider.rewardAccountRegistered(ACCOUNT),
-    ),
-    Layer.mergeAll(
-      Layer.provide(
-        Provider.layer(environment, "blockfrost"),
-        blockfrost.layer,
-      ),
-      ConfigProvider.layer(ConfigProvider.fromUnknown(env)),
-    ),
+const registered = (account: RewardAccount) =>
+  Effect.flatMap(Provider, (provider) =>
+    provider.rewardAccountRegistered(account),
   );
-  return { read, requests: blockfrost.requests };
-};
 
-describe("Blockfrost reward-account read", () => {
-  it.live("asks Blockfrost with the network's API key", () =>
+describe("Ogmios reward-account read", () => {
+  it.live("asks for a script under scripts and a key under keys", () =>
     Effect.gen(function* () {
-      const { read, requests } = registration([
-        { status: 200, body: { registered: true } },
-      ]);
-      expect(yield* read).toEqual(Option.some(true));
-      expect(requests.map((r) => r.url)).toEqual([
-        `https://cardano-preview.blockfrost.io/api/v0/accounts/${ACCOUNT}`,
-      ]);
-      expect(requests[0].headers.project_id).toBe(KEY);
+      const { queries, layer } = fakeOgmios([[{ credential: HASH }]]);
+      for (const type of [CredentialType.ScriptHash, CredentialType.KeyHash]) {
+        expect(
+          yield* Effect.provide(registered(accountOf(type)), layer),
+        ).toEqual(Option.some(true));
+      }
+      expect(queries).toEqual([{ scripts: [HASH] }, { keys: [HASH] }]);
     }),
   );
 
-  it.live(
-    "an account the chain has never seen (404) or deregistered is not registered",
-    () =>
-      Effect.gen(function* () {
-        for (const answer of [
-          { status: 404 },
-          { status: 200, body: { registered: false } },
-        ]) {
-          expect(yield* registration([answer]).read).toEqual(
-            Option.some(false),
-          );
-        }
-      }),
-  );
-
-  it.live.each([401, 403])(
-    "HTTP %s is a ConfigError on the key variable, at once",
-    (status) =>
-      Effect.gen(function* () {
-        const { read, requests } = registration(
-          [{ status }],
-          { BLOCKFROST_PREVIEW_API_KEY: KEY },
-          "qanet",
-        );
-        const error = yield* Effect.flip(read);
-        expect(requests).toHaveLength(1);
-        expect(error).toMatchObject({
-          _tag: "ConfigError",
-          key: "BLOCKFROST_PREVIEW_API_KEY",
-          reason: `Blockfrost refused the API key (HTTP ${status}) on GET /accounts/${ACCOUNT}`,
-        });
-      }),
-  );
-
-  it.live(
-    "429 and 5xx are retried after a real delay, 250 ms then 500 ms",
-    () =>
-      Effect.gen(function* () {
-        const started = Date.now();
-        const { read, requests } = registration([
-          { status: 429 },
-          { status: 503 },
-          { status: 200, body: { registered: true } },
-        ]);
-        expect(yield* read).toEqual(Option.some(true));
-        expect(requests).toHaveLength(3);
-        expect(Date.now() - started).toBeGreaterThanOrEqual(700);
-      }),
-  );
-
-  it.live("three 5xx answers fail after three requests, the key unquoted", () =>
+  it.live("no summary is an account that is not registered", () =>
     Effect.gen(function* () {
-      const { read, requests } = registration([{ status: 500 }]);
-      const error = yield* Effect.flip(read);
-      expect(requests).toHaveLength(3);
+      const { layer } = fakeOgmios([[]]);
+      expect(
+        yield* Effect.provide(
+          registered(accountOf(CredentialType.ScriptHash)),
+          layer,
+        ),
+      ).toEqual(Option.some(false));
+    }),
+  );
+
+  it.live("a transport failure is retried, three tries in all", () =>
+    Effect.gen(function* () {
+      const { queries, layer } = fakeOgmios([
+        Object.assign(new Error("socket hang up"), { code: "ECONNRESET" }),
+      ]);
+      const error = yield* Effect.flip(
+        Effect.provide(registered(accountOf(CredentialType.ScriptHash)), layer),
+      );
+      expect(queries).toHaveLength(3);
       expect(error).toMatchObject({
         _tag: "ProviderError",
-        status: 500,
+        reason: "Transport",
         retryable: true,
       });
-      expect(renderError(error)).not.toContain(KEY);
-    }),
-  );
-
-  it.live(
-    "a refused connection is a retryable transport failure, tried three times",
-    () =>
-      Effect.gen(function* () {
-        const { read, requests } = registration(["refused"]);
-        const error = yield* Effect.flip(read);
-        expect(requests).toHaveLength(3);
-        expect(error).toMatchObject({
-          _tag: "ProviderError",
-          reason: "Transport",
-          retryable: true,
-        });
-        expect(renderError(error)).toContain("ECONNREFUSED");
-      }),
-  );
-
-  it.live("a body without `registered` is a Decode failure, not retried", () =>
-    Effect.gen(function* () {
-      const { read, requests } = registration([
-        { status: 200, body: { stake_address: "x" } },
-      ]);
-      expect(yield* Effect.flip(read)).toMatchObject({
-        _tag: "ProviderError",
-        reason: "Decode",
-        retryable: false,
-      });
-      expect(requests).toHaveLength(1);
-    }),
-  );
-
-  it.live("an unset API key is a ConfigError, with no request", () =>
-    Effect.gen(function* () {
-      const { read, requests } = registration([{ status: 200 }], {});
-      expect(yield* Effect.flip(read)).toMatchObject({
-        _tag: "ConfigError",
-        key: "BLOCKFROST_PREVIEW_API_KEY",
-        reason: "required but not set",
-      });
-      expect(requests).toEqual([]);
     }),
   );
 
   it.live("the emulator has no registration to read", () =>
     Effect.gen(function* () {
-      const blockfrost = fakeBlockfrost([{ status: 500 }]);
-      const answer = yield* Effect.provide(
-        Effect.flatMap(Provider, (provider) =>
-          provider.rewardAccountRegistered(ACCOUNT),
+      expect(
+        yield* Effect.provide(
+          registered(accountOf(CredentialType.ScriptHash)),
+          Provider.over(new EmulatorProvider(new Emulator([]))),
         ),
-        Layer.provide(Provider.layer("emulator"), blockfrost.layer),
-      );
-      expect(answer).toEqual(Option.none());
-      expect(blockfrost.requests).toEqual([]);
+      ).toEqual(Option.none());
     }),
   );
 
-  it.live("Blockfrost on local fails the layer", () =>
-    Effect.gen(function* () {
-      const error = yield* Effect.flip(registration([], {}, "local").read);
-      expect(error).toMatchObject({
-        _tag: "BlockfrostUnavailable",
-        environment: "local",
-      });
-    }),
+  it.live(
+    "a public network connects through Kupmios: KUPO_URL must be set",
+    () =>
+      Effect.gen(function* () {
+        const error = yield* Effect.flip(
+          Effect.provide(
+            registered(accountOf(CredentialType.ScriptHash)),
+            Layer.provide(
+              Provider.layer("preview"),
+              ConfigProvider.layer(ConfigProvider.fromUnknown({})),
+            ),
+          ),
+        );
+        expect(error).toMatchObject({
+          _tag: "ConfigError",
+          key: "KUPO_URL",
+          reason: "required but not set",
+        });
+      }),
   );
 });
 
@@ -257,7 +146,7 @@ const readAddress = (provider: FailingReads) =>
         (address) => p.unspentOutputs(address),
       ),
     ),
-    Layer.provide(Provider.over(provider), fakeBlockfrost([]).layer),
+    Provider.over(provider),
   );
 
 const statusError = (status: number) =>
@@ -289,16 +178,6 @@ describe("Provider reads through Blaze", () => {
       });
     }),
   );
-
-  it.live("Blockfrost's 404 for an unseen address is an empty address", () =>
-    Effect.gen(function* () {
-      const provider = new FailingReads([
-        new Error("The requested component has not been found."),
-      ]);
-      expect(yield* readAddress(provider)).toEqual([]);
-      expect(provider.calls).toBe(1);
-    }),
-  );
 });
 
 describe("submission on the emulator", () => {
@@ -315,10 +194,7 @@ describe("submission on the emulator", () => {
         return sign ? blaze.signTransaction(tx) : tx;
       });
     return {
-      layer: Layer.provide(
-        Provider.over(new EmulatorProvider(emulator)),
-        fakeBlockfrost([]).layer,
-      ),
+      layer: Provider.over(new EmulatorProvider(emulator)),
       signed: await transaction(true),
       unsigned: await transaction(false),
     };
