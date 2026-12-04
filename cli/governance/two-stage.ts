@@ -4,9 +4,11 @@
  * logic, and the logic scripts a main state names. twoStageLogic serves
  * change-council, change-tech-auth, change-terms and change-federated-ops.
  * register-gov-auth registers the stake credentials of the main and
- * staging gov auth, which every upgrade runs through. stage-upgrade and
- * promote-upgrade move a logic hash into a validator's staging state and
- * from there into main, and keep the deployed-scripts record in step.
+ * staging gov auth, which every upgrade runs through, and register-logic
+ * the stake credential of a logic by its hash, before anything withdraws
+ * through it. stage-upgrade and promote-upgrade move a logic hash into a
+ * validator's staging state and from there into main, register nothing,
+ * and keep the deployed-scripts record in step.
  */
 import {
   addressFromValidator,
@@ -26,8 +28,6 @@ import {
   deployerUtxo,
   firstUtxoAt,
   planningContext,
-  Provider,
-  refuseRegistered,
   scriptUtxos,
 } from "../chain";
 import { DeployerAddress, type Environment, environmentOf } from "../config";
@@ -249,11 +249,6 @@ export const registerGovAuthProgram = (input: {
     const stagingGovAuth = instances.stagingGovAuth.Script;
     yield* output.log(`\nMain Gov Auth script hash: ${govAuth.hash()}`);
     yield* output.log(`Staging Gov Auth script hash: ${stagingGovAuth.hash()}`);
-    yield* refuseRegistered("register-gov-auth", network, [
-      { label: "Main Gov Auth", scriptHash: govAuth.hash() },
-      { label: "Staging Gov Auth", scriptHash: stagingGovAuth.hash() },
-    ]);
-
     const ctx = yield* planningContext({
       command: "register-gov-auth",
       environment: network,
@@ -465,27 +460,20 @@ export const planStage = (
   );
 };
 
-/** Promote the staged field: spend the main UTxO into the promoted state, referencing staging; register the promoted logic's stake credential when the chain lacks it. */
-export const planPromote = (
-  ctx: PlanningContext<
-    Upgrade & { readonly registerLogic: Option.Option<Script> }
-  >,
-): TxPlan => {
-  const { target, field, registerLogic } = ctx.resolved;
-  return {
-    ...upgradePlan(
-      ctx,
-      target.mainUtxo,
-      serialize(Contracts.TwoStageRedeemer, [
-        field,
-        { Main: [outputRef(target.stagingUtxo)] },
-      ]),
-      target.stagingUtxo,
-      MAIN_TOKEN_HEX,
-      promotedMainState(field, target.mainState, target.stagingState),
-    ),
-    registrations: Option.toArray(registerLogic),
-  };
+/** Promote the staged field: spend the main UTxO into the promoted state, referencing staging. */
+export const planPromote = (ctx: PlanningContext<Upgrade>): TxPlan => {
+  const { target, field } = ctx.resolved;
+  return upgradePlan(
+    ctx,
+    target.mainUtxo,
+    serialize(Contracts.TwoStageRedeemer, [
+      field,
+      { Main: [outputRef(target.stagingUtxo)] },
+    ]),
+    target.stagingUtxo,
+    MAIN_TOKEN_HEX,
+    promotedMainState(field, target.mainState, target.stagingState),
+  );
 };
 
 /** The flags of a stage or a promote. */
@@ -685,7 +673,6 @@ export const stageUpgradeProgram = (
         found.councilMainUtxo,
         (councilMain) => !sameUtxo(councilMain, target.mainUtxo),
       ),
-      network,
     );
     const { address: deployer, utxo: feeUtxo } = yield* deployerUtxo(
       txHash,
@@ -723,16 +710,14 @@ export const stageUpgradeProgram = (
 
 /**
  * Promote the staged logic of a two-stage validator to main under the main
- * authority, registering its stake credential in the same transaction when
- * the chain lacks it; built (never submitted), signed with both
- * authorities' keys unless --no-sign, and written to a file. The contracts
- * come from the record (the build on local and the emulator); --use-build
- * looks the staged logic up in the build instead. Where the environment
- * keeps a record, the validator is tracked as promoted.
+ * authority; built (never submitted), signed with both authorities' keys
+ * unless --no-sign, and written to a file. It registers nothing: a logic
+ * that main withdraws through next is registered with register-logic. The
+ * contracts come from the record (the build on local and the emulator).
+ * Where the environment keeps a record, the validator is tracked as
+ * promoted.
  */
-export const promoteUpgradeProgram = (
-  input: UpgradeInput & { readonly useBuild: boolean },
-) =>
+export const promoteUpgradeProgram = (input: UpgradeInput) =>
   Effect.gen(function* () {
     const command = "promote-upgrade";
     const signer = yield* signerFor(input.sign, "both");
@@ -740,7 +725,6 @@ export const promoteUpgradeProgram = (
     const output = yield* Output;
     const resolver = yield* ContractResolver;
     const blueprint = resolver.contracts("actsOn");
-    const lookup = resolver.contracts(input.useBuild ? "creates" : "actsOn");
 
     yield* output.log(
       `\nPromoting staged upgrade to main for ${validator} on ${network} network`,
@@ -768,7 +752,6 @@ export const promoteUpgradeProgram = (
       "Main",
       instances.govAuth.Script,
       Option.none(),
-      network,
     );
     yield* output.log("Reading staging state...");
     const stagedLogicHash = target.stagingState[0];
@@ -786,32 +769,6 @@ export const promoteUpgradeProgram = (
         ]
       : [];
 
-    // Governance withdraws through the promoted logic next; register it here when the chain lacks it.
-    const registered = Option.getOrElse(
-      yield* (yield* Provider).rewardAccountRegistered(
-        createRewardAccount(stagedLogicHash, networkId),
-      ),
-      () => true,
-    );
-    const registerLogic = registered
-      ? Option.none<Script>()
-      : Option.some(
-          yield* lookup.scriptByHash(
-            stagedLogicHash,
-            `Staged logic script ${stagedLogicHash} not found in the ${lookup.source} blueprint` +
-              (lookup.source === "build"
-                ? ""
-                : `; stage it again with stage-upgrade, which copies it from the build into deployed-scripts/${network}`),
-          ),
-        );
-    if (Option.isSome(registerLogic)) {
-      yield* output.log(
-        "\n  Promoted logic hash not yet registered as stake credential.",
-      );
-      yield* output.log(
-        `  Will register ${stagedLogicHash} in this transaction.`,
-      );
-    }
     const { address: deployer, utxo: feeUtxo } = yield* deployerUtxo(
       txHash,
       txIndex,
@@ -827,7 +784,6 @@ export const promoteUpgradeProgram = (
         authority,
         feeUtxo,
         field: "Logic" as const,
-        registerLogic,
         feePadding: input.feePadding,
         expectedWitnesses: witnessCount(
           signer,
@@ -843,5 +799,91 @@ export const promoteUpgradeProgram = (
       "Promote Upgrade Transaction",
     );
     yield* applyRecord(network, record);
+    return tx;
+  });
+
+// register-logic
+
+/** A script and the UTxO that pays for its stake registration. */
+export interface ScriptRegistration {
+  readonly feeUtxo: TransactionUnspentOutput;
+  readonly script: Script;
+  readonly feePadding: bigint;
+}
+
+/** Register a script as a stake credential, paying from the fee UTxO. */
+export const planRegisterScript = (
+  ctx: PlanningContext<ScriptRegistration>,
+): TxPlan => ({
+  spends: [{ utxo: ctx.resolved.feeUtxo, redeemer: Option.none() }],
+  references: [],
+  scripts: [],
+  mints: [],
+  outputs: [],
+  withdrawals: [],
+  registrations: [ctx.resolved.script],
+  collateral: [],
+  metadata: Option.none(),
+  feePadding: ctx.resolved.feePadding,
+  expectedWitnesses: witnessCount(UNSIGNED, 0),
+});
+
+/**
+ * Register the stake credential of the logic with this hash, e.g. a staged
+ * logic before promote-upgrade, so main can withdraw through it; the logic
+ * comes from the record, else from the build. Built (never submitted),
+ * unsigned, and written to a file; a credential already registered is
+ * refused by the ledger.
+ */
+export const registerLogicProgram = (input: {
+  readonly network: Environment;
+  readonly outputDir: string;
+  readonly outputFile: string;
+  readonly txHash: TxHash;
+  readonly txIndex: TxIndex;
+  readonly feePadding: bigint;
+  readonly logicHash: ScriptHash;
+}) =>
+  Effect.gen(function* () {
+    const command = "register-logic";
+    const { network, txHash, txIndex, logicHash } = input;
+    const output = yield* Output;
+    yield* output.log(
+      `\nRegistering logic ${logicHash} as a stake credential on ${network} network`,
+    );
+    yield* output.log(`Using UTxO: ${txHash}#${txIndex}`);
+
+    const resolver = yield* ContractResolver;
+    const blueprint = resolver.contracts("actsOn");
+    const script = yield* blueprint
+      .scriptByHash(logicHash, "")
+      .pipe(
+        Effect.catchTag("BlueprintError", () =>
+          resolver
+            .contracts("creates")
+            .scriptByHash(
+              logicHash,
+              `logic ${logicHash} is in neither the record of ${network} nor the ${resolver.build.profile} build (${resolver.build.plutusPath})`,
+            ),
+        ),
+      );
+    const { address: deployer, utxo: feeUtxo } = yield* deployerUtxo(
+      txHash,
+      txIndex,
+    );
+    const ctx = yield* planningContext({
+      command,
+      environment: network,
+      wallet: deployer,
+      contracts: yield* blueprint.contracts,
+      resolved: { feeUtxo, script, feePadding: input.feePadding },
+    });
+    const tx = yield* compileReported(planRegisterScript(ctx), ctx);
+    yield* signAndWrite(
+      tx,
+      txFilePath(input),
+      UNSIGNED,
+      "Register Logic Transaction",
+    );
     return tx;
   });

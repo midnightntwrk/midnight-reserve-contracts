@@ -76,6 +76,7 @@ import {
   planStage,
   promotedMainState,
   promoteUpgradeProgram,
+  registerLogicProgram,
   STAGING_TOKEN_HEX,
   stageUpgradeProgram,
   type TwoStageTarget,
@@ -265,7 +266,7 @@ describe("plans equal the reference's for the same inputs (L2)", () => {
           NetworkId.Testnet,
           base.emulator.params,
           emulatorWallet(base),
-          { ...emulatorUpgrade(base, "Main"), registerLogic: Option.none() },
+          emulatorUpgrade(base, "Main"),
         ),
       );
       expect(planJson(plan)).toBe(golden("promote-upgrade"));
@@ -388,10 +389,7 @@ describe("each command's transaction is accepted by the emulator ledger (L3)", (
     Effect.gen(function* () {
       const base = yield* setup("emulator");
       const tx = yield* Effect.provide(
-        promoteUpgradeProgram({
-          ...input("promote-upgrade-tx.json"),
-          useBuild: false,
-        }),
+        promoteUpgradeProgram(input("promote-upgrade-tx.json")),
         base.layer,
       );
       yield* submitted(base, "promote-upgrade-tx.json");
@@ -412,6 +410,38 @@ describe("each command's transaction is accepted by the emulator ledger (L3)", (
         ),
       );
     }),
+  );
+
+  it.live(
+    "register-logic registers the staged logic, and promote-upgrade registers nothing",
+    () =>
+      Effect.gen(function* () {
+        const base = yield* setup("emulator");
+        const staged = base.scripts.stagedLogic.hash();
+        const account = RewardAccount.fromCredential(
+          {
+            type: CredentialType.ScriptHash,
+            hash: Hash28ByteBase16(staged),
+          },
+          NetworkId.Testnet,
+        );
+        // Both pay from the same fee UTxO: the promote is only built, the registration submitted.
+        const promote = yield* Effect.provide(
+          promoteUpgradeProgram(input("promote-upgrade-tx.json")),
+          base.layer,
+        );
+        expect(promote.body().certs()).toBeUndefined();
+        expect(base.emulator.accounts.has(account)).toBe(false);
+        yield* Effect.provide(
+          registerLogicProgram({
+            ...input("register-logic-tx.json"),
+            logicHash: Result.getOrThrow(parseScriptHash(staged)),
+          }),
+          base.layer,
+        );
+        yield* submitted(base, "register-logic-tx.json");
+        expect(base.emulator.accounts.has(account)).toBe(true);
+      }),
   );
 
   it.live(
@@ -550,12 +580,7 @@ describe("Mainnet snapshot upgrade transactions", () => {
   const onLedger = (
     upgrade: Upgrade,
     plan: (
-      ctx: PlanningContext<
-        Upgrade & {
-          readonly newHash: string;
-          readonly registerLogic: Option.Option<Script>;
-        }
-      >,
+      ctx: PlanningContext<Upgrade & { readonly newHash: string }>,
     ) => ReturnType<typeof planStage>,
     newHash = "",
   ) =>
@@ -589,7 +614,7 @@ describe("Mainnet snapshot upgrade transactions", () => {
         NetworkId.Mainnet,
         emulator.params,
         { address: deployer, utxos: [walletUtxo] },
-        { ...upgrade, newHash, registerLogic: Option.none<Script>() },
+        { ...upgrade, newHash },
       );
       const tx = yield* compile(plan(ctx), ctx);
       const [signature] = yield* signTransaction(tx.getId(), [deployerKey]);
@@ -728,7 +753,7 @@ describe("Mainnet snapshot upgrade transactions", () => {
         NetworkId.Mainnet,
         new Emulator([]).params,
         { address: deployer, utxos: [walletUtxo] },
-        { ...value, newHash, registerLogic: Option.none<Script>() },
+        { ...value, newHash },
       );
       const error = yield* Effect.flip(compile(plan(ctx), ctx));
       expect(error._tag).toBe("TxBuildError");
