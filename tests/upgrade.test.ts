@@ -53,7 +53,6 @@ import {
   Option,
   Result,
 } from "effect";
-import { HttpClient, HttpClientResponse } from "effect/http";
 import * as Contracts from "../contract_blueprint";
 import * as Mainnet from "../deployed-scripts/mainnet/contract_blueprint";
 import { Provider } from "../cli/chain";
@@ -108,18 +107,6 @@ const nonEmpty = (signers: readonly Signer[]) =>
 
 const THRESHOLD = Result.getOrThrow(authorityThreshold([2n, 3n, 2n, 3n]));
 
-/** A Blockfrost that reports every reward account registered, for the checks of a public environment. */
-const registeredEverywhere = Layer.succeed(HttpClient.HttpClient)(
-  HttpClient.make((request) =>
-    Effect.succeed(
-      HttpClientResponse.fromWeb(
-        request,
-        new Response(JSON.stringify({ registered: true }), { status: 200 }),
-      ),
-    ),
-  ),
-);
-
 /** The scenario over `environment`'s acting-on contracts (the build on the emulator, the record on preprod), and every service a command needs; `root` is the record root. */
 const setup = (environment: Environment, root?: string) =>
   Effect.gen(function* () {
@@ -159,19 +146,11 @@ const setup = (environment: Environment, root?: string) =>
     }
     const output = captureOutput();
     const layer = Layer.mergeAll(
-      Layer.provide(
-        Provider.over(new EmulatorProvider(emulator), environment),
-        registeredEverywhere,
-      ),
+      Provider.over(new EmulatorProvider(emulator)),
       resolver,
       DeployerAddress.layer(environment),
       Keys.layer,
-      ConfigProvider.layer(
-        ConfigProvider.fromUnknown({
-          ...scenario.env,
-          BLOCKFROST_PREPROD_API_KEY: "preprod0000000000000000000000000000",
-        }),
-      ),
+      ConfigProvider.layer(ConfigProvider.fromUnknown(scenario.env)),
       NodeServices.layer,
       deployedScripts,
       output.layer,

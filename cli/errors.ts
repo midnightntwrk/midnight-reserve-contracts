@@ -196,13 +196,6 @@ export class SubmitError extends Data.TaggedError("SubmitError")<{
   readonly cause: unknown;
 }> {}
 
-/** --provider blockfrost on an environment that is not a Cardano network (local, the emulator). */
-export class BlockfrostUnavailable extends Data.TaggedError(
-  "BlockfrostUnavailable",
-)<{
-  readonly environment: string;
-}> {}
-
 /** Reward accounts a transaction withdraws from are not registered on chain. */
 export class StakeNotRegistered extends Data.TaggedError("StakeNotRegistered")<{
   readonly environment: string;
@@ -220,7 +213,6 @@ const CLI_ERRORS = [
   FileWriteError,
   InputParseError,
   ProviderError,
-  BlockfrostUnavailable,
   PinsMoved,
   TxBuildError,
   SubmitError,
@@ -258,8 +250,6 @@ export function renderError(error: CliError): string {
       ].join("\n");
     case "ProviderError":
       return `Provider call '${error.op}' failed: ${error.cause instanceof Error ? error.cause.message : String(error.cause)}`;
-    case "BlockfrostUnavailable":
-      return `Blockfrost provider requires a real Cardano network (preview/preprod/mainnet). Environment '${error.environment}' maps to local/emulator. Use --provider emulator or --provider kupmios instead.`;
     case "PinsMoved":
       return `Build failed (pins): the build changes the deployed ${error.moved.map((m) => m.validator).join(", ")}: they depend on a component compiled from new, or aiken.toml does not describe the deployment; add the components that create them to --components, or build without the new ones`;
     case "TxBuildError":

@@ -51,13 +51,13 @@ apply RecordUpdate ─► write the file (signed with Keys when asked) ─► su
 | `Profile` | the environment's aiken.toml profile: one-shots, collateral, cNIGHT policy |
 | `DeployerAddress` | the deployer address, checked against the environment's network |
 | `Keys` | signing keys, read only by `signing.ts` and `main.ts` |
-| `Provider` | named reads, parameters, submit, isConfirmed over Blockfrost, Kupmios or the emulator; credentials stay in `chain.ts` |
+| `Provider` | named reads, parameters, submit, isConfirmed and reward-account registration over Kupmios (Ogmios and Kupo) or the emulator; endpoints stay in `chain.ts` |
 | `ContractResolver` | the build output and the deployed record behind the source rule below; never builds |
 | `DeployedScripts` | where the environment's record lives (`deployed-scripts/<env>/`) |
 | `Output` | every line a command prints; logs go to stderr, outside it |
 
 The runtime edge (`main.ts`): `NodeRuntime.runMain`, `NodeServices.layer`,
-`FetchHttpClient.layer`, and the process environment with `.env` as the
+and the process environment with `.env` as the
 fallback. `LOG_LEVEL` (an Effect level name in any case, or the Effect 3 CLI's `Warning` and `OFF`; Info when unset)
 sets the minimum log level, and logs (`Effect.log*`) go to stderr, so stdout
 carries only what `Output` prints (`info --format json`); a bad `LOG_LEVEL`

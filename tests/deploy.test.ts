@@ -30,7 +30,6 @@ import { Emulator, EmulatorProvider } from "@blaze-cardano/emulator";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
 import { ConfigProvider, Effect, Layer, Option, Result } from "effect";
-import { HttpClient } from "effect/http";
 import { Provider, utxoAmong } from "../cli/chain";
 import {
   DeployedScripts,
@@ -111,12 +110,7 @@ const setup = (
     for (const utxo of scenario.utxos) emulator.addUtxo(utxo);
     const output = captureOutput();
     const layer = Layer.mergeAll(
-      Layer.provide(
-        Provider.over(new EmulatorProvider(emulator), environment),
-        Layer.succeed(HttpClient.HttpClient)(
-          HttpClient.make(() => Effect.die("no HTTP in this test")),
-        ),
-      ),
+      Provider.over(new EmulatorProvider(emulator)),
       resolver,
       DeployerAddress.layer(environment),
       Keys.layer,

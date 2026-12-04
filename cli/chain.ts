@@ -1,11 +1,12 @@
 /**
- * The chain: the Provider service over Blockfrost, Kupmios or an emulator,
- * with its named reads, submit and isConfirmed. ProviderConfig, the
- * credentials it connects with, stays inside this module.
+ * The chain: the Provider service over Kupmios (Ogmios and Kupo) or an
+ * emulator, with its named reads, submit and isConfirmed. ProviderConfig,
+ * the endpoints it connects to, stays inside this module.
  */
 import {
-  type Address,
+  Address,
   addressFromValidator,
+  CredentialType,
   type NetworkId,
   type ProtocolParameters,
   type RewardAccount,
@@ -16,11 +17,7 @@ import {
 } from "@blaze-cardano/core";
 import { Emulator, EmulatorProvider } from "@blaze-cardano/emulator";
 import { Unwrapped } from "@blaze-cardano/ogmios";
-import {
-  Blockfrost,
-  Kupmios,
-  type Provider as BlazeProvider,
-} from "@blaze-cardano/query";
+import { Kupmios, type Provider as BlazeProvider } from "@blaze-cardano/query";
 import {
   Context,
   Duration,
@@ -30,24 +27,19 @@ import {
   Redacted,
   Result,
   Schedule,
-  Schema,
   Scope,
 } from "effect";
-import { HttpClient, HttpClientRequest } from "effect/http";
 import {
   DeployerAddress,
   type Environment,
   environmentOf,
-  envError,
   type NetworkConfig,
   Profile,
   requiredSecret,
-  requiredString,
   reservedRefs,
   slotConfigOf,
 } from "./config";
 import {
-  BlockfrostUnavailable,
   type ConfigError,
   InputParseError,
   PreconditionFailed,
@@ -64,33 +56,16 @@ import {
   requiredCollateral,
 } from "./tx";
 
-/** A Cardano network Blockfrost serves. */
-type PublicNetwork = "preview" | "preprod" | "mainnet";
-
-/** The public network an environment runs on; undefined on local and the emulator. */
-const publicNetworkOf = (environment: Environment): PublicNetwork | undefined =>
-  environment === "local" || environment === "emulator"
-    ? undefined
-    : environment === "preprod" || environment === "mainnet"
-      ? environment
-      : "preview";
-
 /** The chain providers, as `--provider` takes them. */
-export const PROVIDERS = ["blockfrost", "emulator", "kupmios"] as const;
+export const PROVIDERS = ["emulator", "kupmios"] as const;
 
 export type ProviderType = (typeof PROVIDERS)[number];
 
-/** The variable that holds the Blockfrost API key of a network. */
-const blockfrostKeyVariable = (network: PublicNetwork) =>
-  `BLOCKFROST_${network.toUpperCase()}_API_KEY`;
-
-/** The provider credentials, read from the environment when asked. */
+/** The provider endpoints, read from the environment when asked; secret, because a hosted endpoint may carry its API key in the URL. */
 const ProviderConfig = {
-  blockfrostApiKey: (network: PublicNetwork) =>
-    requiredSecret(blockfrostKeyVariable(network)),
   kupmios: Effect.all({
-    kupoUrl: requiredString("KUPO_URL"),
-    ogmiosUrl: requiredString("OGMIOS_URL"),
+    kupoUrl: requiredSecret("KUPO_URL"),
+    ogmiosUrl: requiredSecret("OGMIOS_URL"),
   }),
 };
 
@@ -159,9 +134,6 @@ const timeoutAfter =
         ),
     });
 
-/** The part of Blockfrost's `/accounts/{stake_address}` answer read here; a deregistered account also answers, with `registered: false`. */
-const BlockfrostAccount = Schema.Struct({ registered: Schema.Boolean });
-
 /** A field of an unknown thrown value, when it has the type `kind`. */
 const fieldOf = (value: unknown, field: string, kind: "number" | "string") =>
   typeof value === "object" &&
@@ -204,32 +176,15 @@ const blazeFailure = (op: string, cause: unknown): ProviderError => {
   });
 };
 
-/** 401 or 403 from Blockfrost: the API key in `variable` was refused. */
-const isRefused = (
-  error: ConfigError | ProviderError,
-): error is ProviderError =>
-  error._tag === "ProviderError" &&
-  (error.status === 401 || error.status === 403);
-
-const refusedKey = (variable: string, error: ProviderError) =>
-  envError(
-    variable,
-    `Blockfrost refused the API key (HTTP ${error.status}) on ${error.op}`,
-  );
-
 /** The service over a Blaze provider that `acquire` connects, on first use and once per run. */
 const make = (
-  environment: Environment,
   acquire: Effect.Effect<BlazeProvider, ConfigError | ProviderError>,
-  /** The variable of the Blockfrost API key the connection uses: a 401 or 403 on a call is a ConfigError naming it. */
-  keyVariable: string | undefined,
 ) =>
   Effect.gen(function* () {
     // One connection for the run: the emulator keeps its ledger, Kupmios keeps one Ogmios socket.
     const connected = yield* Effect.cached(acquire);
-    const client = yield* HttpClient.HttpClient;
 
-    /** One call on the connected provider under `timeout`, retried by `retry`, a refused key reported against its variable. */
+    /** One call on the connected provider under `timeout`, retried by `retry`. */
     const call = <A>(
       op: string,
       run: (provider: BlazeProvider) => Promise<A>,
@@ -245,12 +200,6 @@ const make = (
             catch: (cause) => blazeFailure(op, cause),
           }).pipe(timeoutAfter(op, timeout)),
         ),
-      ).pipe((effect) =>
-        keyVariable === undefined
-          ? effect
-          : Effect.catchIf(effect, isRefused, (error) =>
-              Effect.fail(refusedKey(keyVariable, error)),
-            ),
       );
 
     return {
@@ -260,94 +209,34 @@ const make = (
           "getUnspentOutputs",
           (p) => p.getUnspentOutputs(address),
           ADDRESS_READ_TIMEOUT,
-          (effect) =>
-            effect.pipe(
-              retryRead(
-                "getUnspentOutputs",
-                (error) => error.retryable && error.reason !== "Timeout",
-              ),
-              // Blockfrost's 404 for an address the chain has never seen: that address holds no UTxO.
-              Effect.catchIf(
-                (error) =>
-                  String(error.cause).includes(
-                    "The requested component has not been found.",
-                  ),
-                () => Effect.succeed([]),
-              ),
-            ),
-        ),
-      rewardAccountRegistered: (rewardAccount: RewardAccount) => {
-        const network = publicNetworkOf(environment);
-        if (network === undefined) return Effect.succeedNone;
-        const variable = blockfrostKeyVariable(network);
-        const op = `GET /accounts/${rewardAccount}`;
-        return Effect.gen(function* () {
-          const apiKey = yield* ProviderConfig.blockfrostApiKey(network);
-          const request = HttpClientRequest.get(
-            `https://cardano-${network}.blockfrost.io/api/v0/accounts/${rewardAccount}`,
-          ).pipe(
-            HttpClientRequest.setHeader("project_id", Redacted.value(apiKey)),
-          );
-          // One GET: 404 is an account the chain has never seen; a transport failure, a timeout, 429 and 5xx are retried. The request, with its key header, stays out of every error.
-          const answer = yield* client.execute(request).pipe(
-            Effect.mapError(
-              (error) =>
-                new ProviderError({
-                  op,
-                  cause:
-                    "cause" in error.reason && error.reason.cause !== undefined
-                      ? error.reason.cause
-                      : new Error(error.reason._tag),
-                  retryable: error.reason._tag === "TransportError",
-                  ...(error.reason._tag === "TransportError"
-                    ? { reason: "Transport" as const }
-                    : {}),
-                }),
-            ),
-            Effect.flatMap((response) =>
-              response.status === 404
-                ? Effect.succeedNone
-                : response.status < 200 || response.status >= 300
-                  ? Effect.fail(
-                      new ProviderError({
-                        op,
-                        cause: new Error(
-                          `Blockfrost answered ${response.status}`,
-                        ),
-                        retryable: retryableStatus(response.status),
-                        status: response.status,
-                        reason: "StatusCode",
-                      }),
-                    )
-                  : response.json.pipe(
-                      Effect.flatMap(
-                        Schema.decodeUnknownEffect(BlockfrostAccount),
-                      ),
-                      Effect.mapError(
-                        (cause) =>
-                          new ProviderError({
-                            op,
-                            cause: new Error(
-                              `invalid Blockfrost response: ${cause.message}`,
-                            ),
-                            retryable: false,
-                            reason: "Decode",
-                          }),
-                      ),
-                      Effect.map(Option.some),
-                    ),
-            ),
-            timeoutAfter(op, PROVIDER_TIMEOUT),
-            retryRead(op, (error) => error.retryable),
-            Effect.provideService(HttpClient.TracerDisabledWhen, () => true),
-          );
-          return Option.some(Option.exists(answer, (a) => a.registered));
-        }).pipe(
-          Effect.catchIf(isRefused, (error) =>
-            Effect.fail(refusedKey(variable, error)),
+          retryRead(
+            "getUnspentOutputs",
+            (error) => error.retryable && error.reason !== "Timeout",
           ),
-        );
-      },
+        ),
+      rewardAccountRegistered: (rewardAccount: RewardAccount) =>
+        Effect.flatMap(connected, (provider) => {
+          if (!(provider instanceof Kupmios)) return Effect.succeedNone;
+          const credential = Address.fromBech32(rewardAccount)
+            .asReward()!
+            .getPaymentCredential();
+          const op = "queryLedgerState/rewardAccountSummaries";
+          // Ogmios answers a summary for a registered account only.
+          return Effect.map(
+            call(
+              op,
+              () =>
+                provider.ogmios.queryLedgerStateRewardAccountSummaries(
+                  credential.type === CredentialType.ScriptHash
+                    ? { scripts: [credential.hash] }
+                    : { keys: [credential.hash] },
+                ),
+              PROVIDER_TIMEOUT,
+              retryRead(op, (error) => error.retryable),
+            ),
+            (summaries) => Option.some(summaries.length > 0),
+          );
+        }),
       submit: (tx: Transaction) =>
         call("postTransactionToChain", (p) => p.postTransactionToChain(tx)),
       isConfirmed: (txId: TransactionId) =>
@@ -370,7 +259,7 @@ export class Provider extends Context.Service<
     readonly unspentOutputs: (
       address: Address,
     ) => Effect.Effect<TransactionUnspentOutput[], ConfigError | ProviderError>;
-    /** Whether Blockfrost reports the reward account registered, on any provider of a public network; None on local and the emulator. */
+    /** Whether Ogmios reports the reward account registered, on Kupmios; None on the emulator. */
     readonly rewardAccountRegistered: (
       rewardAccount: RewardAccount,
     ) => Effect.Effect<Option.Option<boolean>, ConfigError | ProviderError>;
@@ -386,10 +275,8 @@ export class Provider extends Context.Service<
 >()("cli/Provider") {
   /**
    * The provider of an environment: `providerType`, or by default the
-   * emulator on the emulator, Kupmios on local and Blockfrost on a public
-   * network. Blockfrost off a public network fails the layer; the
-   * connection opens on first use, and an Ogmios socket closes with the
-   * layer.
+   * emulator on the emulator and Kupmios everywhere else. The connection
+   * opens on first use, and an Ogmios socket closes with the layer.
    */
   static readonly layer = (
     environment: Environment,
@@ -399,16 +286,7 @@ export class Provider extends Context.Service<
       this,
       Effect.gen(function* () {
         const type =
-          providerType ??
-          (environment === "emulator"
-            ? "emulator"
-            : environment === "local"
-              ? "kupmios"
-              : "blockfrost");
-        const network = publicNetworkOf(environment);
-        if (type === "blockfrost" && network === undefined) {
-          return yield* new BlockfrostUnavailable({ environment });
-        }
+          providerType ?? (environment === "emulator" ? "emulator" : "kupmios");
         const scope = yield* Effect.scope;
         const connect: Effect.Effect<
           BlazeProvider,
@@ -417,57 +295,39 @@ export class Provider extends Context.Service<
         > =
           type === "emulator"
             ? Effect.sync(() => new EmulatorProvider(new Emulator([])))
-            : type === "blockfrost" && network !== undefined
-              ? Effect.map(
-                  ProviderConfig.blockfrostApiKey(network),
-                  (projectId) =>
-                    new Blockfrost({
-                      network: `cardano-${network}`,
-                      projectId: Redacted.value(projectId),
-                    }),
-                )
-              : Effect.gen(function* () {
-                  const { kupoUrl, ogmiosUrl } = yield* ProviderConfig.kupmios;
-                  const ogmios = yield* Effect.acquireRelease(
-                    Effect.tryPromise({
-                      try: () => Unwrapped.Ogmios.new(ogmiosUrl),
-                      // A failed connect is final: the run keeps one connection, so a retry would see the same failure.
-                      catch: (cause) =>
-                        new ProviderError({
-                          op: "Ogmios.new",
-                          cause,
-                          retryable: false,
-                        }),
-                    }),
-                    // kill() closes the socket and resolves on its close event. An Ogmios that never answers the close frame leaves ws's 30 s close timer running, which keeps the process alive, so after 5 s the socket is terminated.
-                    (client) =>
-                      Effect.tryPromise(() => client.kill()).pipe(
-                        Effect.orDie,
-                        Effect.timeoutOrElse({
-                          duration: Duration.seconds(5),
-                          orElse: () =>
-                            Effect.sync(() => client.connect().terminate()),
-                        }),
-                      ),
-                  );
-                  return new Kupmios(kupoUrl, ogmios);
-                });
-        return yield* make(
-          environment,
-          Effect.provideService(connect, Scope.Scope, scope),
-          type === "blockfrost" && network !== undefined
-            ? blockfrostKeyVariable(network)
-            : undefined,
-        );
+            : Effect.gen(function* () {
+                const { kupoUrl, ogmiosUrl } = yield* ProviderConfig.kupmios;
+                const ogmios = yield* Effect.acquireRelease(
+                  Effect.tryPromise({
+                    try: () => Unwrapped.Ogmios.new(Redacted.value(ogmiosUrl)),
+                    // A failed connect is final: the run keeps one connection, so a retry would see the same failure.
+                    catch: (cause) =>
+                      new ProviderError({
+                        op: "Ogmios.new",
+                        cause,
+                        retryable: false,
+                      }),
+                  }),
+                  // kill() closes the socket and resolves on its close event. An Ogmios that never answers the close frame leaves ws's 30 s close timer running, which keeps the process alive, so after 5 s the socket is terminated.
+                  (client) =>
+                    Effect.tryPromise(() => client.kill()).pipe(
+                      Effect.orDie,
+                      Effect.timeoutOrElse({
+                        duration: Duration.seconds(5),
+                        orElse: () =>
+                          Effect.sync(() => client.connect().terminate()),
+                      }),
+                    ),
+                );
+                return new Kupmios(Redacted.value(kupoUrl), ogmios);
+              });
+        return yield* make(Effect.provideService(connect, Scope.Scope, scope));
       }),
     );
 
-  /** The service over a given Blaze provider, an emulator in tests. */
-  static readonly over = (
-    provider: BlazeProvider,
-    environment: Environment = "emulator",
-  ) =>
-    Layer.effect(this, make(environment, Effect.succeed(provider), undefined));
+  /** The service over a given Blaze provider, an emulator or a Kupmios over a fake Ogmios in tests. */
+  static readonly over = (provider: BlazeProvider) =>
+    Layer.effect(this, make(Effect.succeed(provider)));
 }
 
 /**
@@ -588,7 +448,7 @@ export const ensureRegistered = (
     }
   });
 
-/** A registration command refuses a script whose reward account is already registered on chain (local and the emulator cannot tell, and build). */
+/** A registration command refuses a script whose reward account is already registered on chain (the emulator cannot tell, and builds). */
 export const refuseRegistered = (
   command: string,
   environment: Environment,
