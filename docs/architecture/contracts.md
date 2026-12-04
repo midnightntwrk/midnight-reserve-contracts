@@ -208,27 +208,13 @@ The verify step does not cover `terms_and_conditions_logic` or any v2 logic (`cl
    - On the staging branch, the logic looks that NFT up among the spent **inputs** (`next_version.ak:85`, `:144`, `:198`).
    - Spending it runs the v2 logic with a spend purpose, which falls through to `fail` (`next_version.ak:116`, `:244`).
    - So the staging branch can never validate: a v2 state logic can act only once it is promoted to main.
-2. **v2 state-logic scripts push the promote transaction over the size limit.** If the promoted logic's stake credential is not registered, `promote-upgrade` registers it in the same transaction. The Conway registration needs the script as a witness (`cli/governance/two-stage.ts:788-807`, `:469-489`; `cli/tx.ts:370-377`). The transaction then carries these scripts inline (`cli/governance/two-stage.ts:411-427`, `cli/governance/multisig.ts`, `governanceAuthorityPlan`):
-
-   | Script | Size, `just build` (`-t verbose`) | Size, `-t silent` |
-   |---|---|---|
-   | two-stage upgrade, deployed on mainnet | 8,274 B | — |
-   | `main_gov_auth`, deployed on mainnet | 1,787 B | — |
-   | two native multisig scripts | small | — |
-   | v2 state logic, smallest (reserve, ICS) | 3,592 B | 2,138 B |
-   | v2 state logic, largest (federated ops) | 5,214 B | 2,502 B |
-
-   Sizes are `compiledCode` length ÷ 2, read with `jq` from `deployed-scripts/mainnet/plutus.json` and `plutus-default.json`. The silent column comes from `aiken build -S --env default -t silent` on a scratch copy.
-   - The limit is `maxTxSize` 16,384 B: mainnet's value (`docs/bridge/spec.md:350-351` on `bridge/aiken`) and Blaze's hard-coded default (`node_modules/@blaze-cardano/core/dist/index.mjs:351`, version 0.10.1).
-   - A federated-ops v2 promote measured 17,147 B (`plans/effect/05-commands-deploy-submit.md:330-334` on `feat/committee-bridge-block-rewards-impl`).
-   - The architecture review of 2026-11-11 chose reference scripts in the CLI as the fix, with no Aiken change.
-3. **v2 copies drift from their originals.** The v2 files copy code from their originals rather than call it:
+2. **v2 copies drift from their originals.** The v2 files copy code from their originals rather than call it:
    - `validate_multisig_structure_v2` (`permissioned_v2.ak:14-45`) is `permissioned.ak:15-46` with `logic_round: 1`.
    - `logic_merge_v2`'s `merge_values` (`next_version.ak:33-78`) is `lib/logic/script.ak:24-69` with the cNIGHT policy as a parameter.
    - The quorum block (`next_version.ak:156-189`) repeats `lib/logic/script.ak:98-136`.
 
    The staging track copies immutable code the same way (`staging_permissioned.ak:13-50`, `staging_tandc.ak:10-16`, `lib/forever/staging.ak`). Nothing compares the copies with their originals.
-4. **The committee bridge is not wired into the build** (found while writing this page).
+3. **The committee bridge is not wired into the build** (found while writing this page).
    - The engine never pins its hashes (issue list above).
    - In the `default`, `preprod`, `mainnet` and `local` profiles, `beefy_signer_threshold_hash` is 32 bytes, so no script has that hash (`aiken.toml:228-230`).
    - Built from those profiles, `committee_bridge_logic` cannot find its threshold input (`committee_bridge.ak:72-76`).

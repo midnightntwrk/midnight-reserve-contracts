@@ -88,7 +88,7 @@ Planning is a pure function of the input and a frozen PlanningContext, so a test
 ### L4 budgets
 
 Planned, not built: no test records a size or ex-unit budget per command.
-- L3 rejects only the transactions a test happens to build. The federated-ops v2 promote at 17,147 B, over the 16,384 B limit, was found on a live network (`plans/effect/05-commands-deploy-submit.md:330-334` on `feat/committee-bridge-block-rewards-impl`; see [contracts.md](contracts.md#known-structural-issues)).
+- L3 rejects only the transactions a test happens to build. The federated-ops v2 promote at 17,147 B, over the 16,384 B limit, was found on a live network (`plans/effect/05-commands-deploy-submit.md:330-334` on `feat/committee-bridge-block-rewards-impl`), when promote-upgrade still registered the logic in the same transaction; register-logic now does that in its own.
 - `compile` refuses a transaction over the protocol's `maxTxSize` once it carries its expected vkey witnesses (`cli/tx.ts`, `sizeAtSubmit`), so the CLI does not write such a file; no test pins the size of each command's largest shape.
 - The interactive harness in `pi-code/test-plan` raises `maxTxSize` to 50,000 (`pi-code/test-plan/lib/provider.ts:114`, `:316`), so it cannot see an oversized transaction.
 

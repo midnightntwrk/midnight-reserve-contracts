@@ -4,12 +4,10 @@
  * the endpoints it connects to, stays inside this module.
  */
 import {
-  Address,
+  type Address,
   addressFromValidator,
-  CredentialType,
   type NetworkId,
   type ProtocolParameters,
-  type RewardAccount,
   type Script,
   type Transaction,
   type TransactionId,
@@ -23,7 +21,6 @@ import {
   Duration,
   Effect,
   Layer,
-  Option,
   Redacted,
   Result,
   Schedule,
@@ -46,12 +43,10 @@ import {
   InputParseError,
   PreconditionFailed,
   ProviderError,
-  StakeNotRegistered,
   UtxoNotFound,
 } from "./errors";
 import type { TxHash, TxIndex } from "./input";
 import {
-  createRewardAccount,
   ESTIMATED_MAX_FEE,
   type NamedContract,
   type PlanningContext,
@@ -208,28 +203,6 @@ const make = (provider: BlazeProvider) => {
           (error) => error.retryable && error.reason !== "Timeout",
         ),
       ),
-    rewardAccountRegistered: (rewardAccount: RewardAccount) => {
-      if (!(provider instanceof Kupmios)) return Effect.succeedNone;
-      const credential = Address.fromBech32(rewardAccount)
-        .asReward()!
-        .getPaymentCredential();
-      const op = "queryLedgerState/rewardAccountSummaries";
-      // Ogmios answers a summary for a registered account only.
-      return Effect.map(
-        call(
-          op,
-          () =>
-            provider.ogmios.queryLedgerStateRewardAccountSummaries(
-              credential.type === CredentialType.ScriptHash
-                ? { scripts: [credential.hash] }
-                : { keys: [credential.hash] },
-            ),
-          PROVIDER_TIMEOUT,
-          retryRead(op, (error) => error.retryable),
-        ),
-        (summaries) => Option.some(summaries.length > 0),
-      );
-    },
     submit: (tx: Transaction) =>
       call("postTransactionToChain", (p) => p.postTransactionToChain(tx)),
     isConfirmed: (txId: TransactionId) =>
@@ -409,10 +382,6 @@ export class Provider extends Context.Service<
     readonly unspentOutputs: (
       address: Address,
     ) => Effect.Effect<TransactionUnspentOutput[], ConfigError | ProviderError>;
-    /** Whether Ogmios reports the reward account registered, on Kupmios; None on the emulator. */
-    readonly rewardAccountRegistered: (
-      rewardAccount: RewardAccount,
-    ) => Effect.Effect<Option.Option<boolean>, ConfigError | ProviderError>;
     /** Post a signed transaction once (no retry). */
     readonly submit: (
       tx: Transaction,
@@ -570,67 +539,6 @@ export const firstUtxoAt = (
         UtxoNotFound.at(addressFromValidator(networkId, script).toBech32()),
       )
     : Effect.succeed(utxos[0]);
-
-/** Every script's reward account must be registered on chain (local and the emulator count as registered); the failure lists the ones that are not. */
-export const ensureRegistered = (
-  environment: Environment,
-  scripts: readonly { readonly label: string; readonly scriptHash: string }[],
-) =>
-  Effect.gen(function* () {
-    const provider = yield* Provider;
-    const { networkId } = environmentOf(environment);
-    const accounts = scripts.map((script) => ({
-      ...script,
-      rewardAccount: createRewardAccount(script.scriptHash, networkId),
-    }));
-    const unregistered = yield* Effect.filter(
-      accounts,
-      ({ rewardAccount }) =>
-        Effect.map(
-          provider.rewardAccountRegistered(rewardAccount),
-          (registered) => !Option.getOrElse(registered, () => true),
-        ),
-      { concurrency: "unbounded" },
-    );
-    if (unregistered.length > 0) {
-      return yield* new StakeNotRegistered({
-        environment,
-        accounts: unregistered,
-      });
-    }
-  });
-
-/** A registration command refuses a script whose reward account is already registered on chain (the emulator cannot tell, and builds). */
-export const refuseRegistered = (
-  command: string,
-  environment: Environment,
-  scripts: readonly { readonly label: string; readonly scriptHash: string }[],
-) =>
-  Effect.gen(function* () {
-    const provider = yield* Provider;
-    const { networkId } = environmentOf(environment);
-    const registered = yield* Effect.filter(
-      scripts,
-      ({ scriptHash }) =>
-        Effect.map(
-          provider.rewardAccountRegistered(
-            createRewardAccount(scriptHash, networkId),
-          ),
-          (registered) => Option.getOrElse(registered, () => false),
-        ),
-      { concurrency: "unbounded" },
-    );
-    if (registered.length > 0) {
-      return yield* new PreconditionFailed({
-        command,
-        refusal: {
-          _tag: "AlreadyRegistered",
-          environment,
-          scripts: registered,
-        },
-      });
-    }
-  });
 
 /** The UTxO at this reference among a wallet's UTxOs, or UtxoNotFound naming it at the wallet's address. */
 export const utxoAmong = (

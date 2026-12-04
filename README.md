@@ -64,6 +64,7 @@ writes them under `deployments/<env>/`; only `sign-and-submit` and
 | `promote-upgrade` | Promote the staged logic to main |
 | `register-gov-auth` | Register the main and staging gov auth stake credentials |
 | `register-cnight-mint-logic` | Register the cNIGHT mint logic stake credential |
+| `register-logic` | Register a logic stake credential by its hash, e.g. a staged logic before `promote-upgrade` |
 | `run-cnight-mint-mainnet` | Run the cNIGHT mint forever and logic withdrawals |
 | `merge-utxos` | Merge two UTxOs at a reserve or ICS forever into one |
 | `mint-tcnight` | Mint or burn TCnight tokens (test environments only) |
@@ -116,7 +117,7 @@ just cli info --network mainnet        # Uses Cardano Mainnet
 ### Chain Provider Environment Variables
 
 Every network except the emulator reads the chain through Kupmios: Kupo for
-UTxOs and Ogmios for parameters, submission and reward-account registration.
+UTxOs and Ogmios for parameters and submission.
 Point both at the target network (`--provider emulator` runs on an empty
 emulator instead):
 

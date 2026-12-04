@@ -10,13 +10,7 @@ import {
   type TransactionUnspentOutput,
 } from "@blaze-cardano/core";
 import { Effect, Option } from "effect";
-import {
-  deployerUtxo,
-  ensureRegistered,
-  planningContext,
-  refuseRegistered,
-  scriptUtxos,
-} from "../chain";
+import { deployerUtxo, planningContext, scriptUtxos } from "../chain";
 import { type Environment, environmentOf } from "../config";
 import { ContractResolver } from "../contracts/resolver";
 import { BlueprintError } from "../errors";
@@ -34,7 +28,12 @@ import {
   type TxPlan,
   withdrawThroughLogic,
 } from "../tx";
-import { mainUtxoAt, upgradeScripts, upgradeStateAt } from "./two-stage";
+import {
+  mainUtxoAt,
+  planRegisterScript,
+  upgradeScripts,
+  upgradeStateAt,
+} from "./two-stage";
 
 /** A transaction command that pays its fee from a deployer UTxO. */
 interface FeeInput {
@@ -48,31 +47,7 @@ interface FeeInput {
 
 // register-cnight-mint-logic
 
-/** The cNIGHT mint logic and the UTxO that pays for its registration. */
-export interface CnightMintLogicRegistration {
-  readonly feeUtxo: TransactionUnspentOutput;
-  readonly cnightMintLogic: Script;
-  readonly feePadding: bigint;
-}
-
-/** Register the cNIGHT mint logic as a stake credential, paying from the fee UTxO. */
-export const planRegisterCnightMintLogic = (
-  ctx: PlanningContext<CnightMintLogicRegistration>,
-): TxPlan => ({
-  spends: [{ utxo: ctx.resolved.feeUtxo, redeemer: Option.none() }],
-  references: [],
-  scripts: [],
-  mints: [],
-  outputs: [],
-  withdrawals: [],
-  registrations: [ctx.resolved.cnightMintLogic],
-  collateral: [],
-  metadata: Option.none(),
-  feePadding: ctx.resolved.feePadding,
-  expectedWitnesses: witnessCount(UNSIGNED, 0),
-});
-
-/** Register the cNIGHT mint logic's stake credential, refused when the chain already has it; the logic comes from the record when it holds it, else from the build; built (never submitted), unsigned, and written to a file. */
+/** Register the cNIGHT mint logic's stake credential; the logic comes from the record when it holds it, else from the build; built (never submitted), unsigned, and written to a file. A credential already registered is refused by the ledger. */
 export const registerCnightMintLogicProgram = (input: FeeInput) =>
   Effect.gen(function* () {
     const command = "register-cnight-mint-logic";
@@ -98,10 +73,6 @@ export const registerCnightMintLogicProgram = (input: FeeInput) =>
     yield* output.log(
       `\ncNIGHT mint logic script hash: ${cnightMintLogic.hash()}`,
     );
-    yield* refuseRegistered(command, network, [
-      { label: "cNIGHT mint logic", scriptHash: cnightMintLogic.hash() },
-    ]);
-
     const { address: deployer, utxo: feeUtxo } = yield* deployerUtxo(
       txHash,
       txIndex,
@@ -111,9 +82,13 @@ export const registerCnightMintLogicProgram = (input: FeeInput) =>
       environment: network,
       wallet: deployer,
       contracts: yield* blueprint.contracts,
-      resolved: { feeUtxo, cnightMintLogic, feePadding: input.feePadding },
+      resolved: {
+        feeUtxo,
+        script: cnightMintLogic,
+        feePadding: input.feePadding,
+      },
     });
-    const tx = yield* compileReported(planRegisterCnightMintLogic(ctx), ctx);
+    const tx = yield* compileReported(planRegisterScript(ctx), ctx);
     yield* signAndWrite(
       tx,
       txFilePath(input),
@@ -221,8 +196,6 @@ export const runCnightMintProgram = (input: FeeInput) =>
         `${label} reward account: ${createRewardAccount(scriptHash, networkId)}`,
       );
     }
-    yield* ensureRegistered(network, accounts);
-
     const { address: deployer, utxo: feeUtxo } = yield* deployerUtxo(
       txHash,
       txIndex,

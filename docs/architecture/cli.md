@@ -51,7 +51,7 @@ apply RecordUpdate ─► write the file (signed with Keys when asked) ─► su
 | `Profile` | the environment's aiken.toml profile: one-shots, collateral, cNIGHT policy |
 | `DeployerAddress` | the deployer address, checked against the environment's network |
 | `Keys` | signing keys, read only by `signing.ts` and `main.ts` |
-| `Provider` | named reads, parameters, submit, isConfirmed and reward-account registration over Kupmios (Ogmios and Kupo) or the emulator; endpoints stay in `chain.ts`. Kupmios connects when the layer is built and refuses endpoints on another chain than `--network`'s (Ogmios's Shelley genesis, Kupo's checkpoints on Ogmios's chain) before the command runs |
+| `Provider` | named reads, parameters, submit and isConfirmed over Kupmios (Ogmios and Kupo) or the emulator; endpoints stay in `chain.ts`. Kupmios connects when the layer is built and refuses endpoints on another chain than `--network`'s (Ogmios's Shelley genesis, Kupo's checkpoints on Ogmios's chain) before the command runs. No command reads registration state: a transaction that needs a registration, or makes one twice, is refused by the ledger |
 | `ContractResolver` | the build output and the deployed record behind the source rule below; never builds |
 | `DeployedScripts` | where the environment's record lives (`deployed-scripts/<env>/`) |
 | `Output` | every line a command prints; logs go to stderr, outside it |
@@ -79,8 +79,8 @@ effect/cli's own.
   build (`toRegister`).
 - stage-upgrade looks the new logic up in the record, else the build, and
   copies a build-only logic into the record.
-- `--use-build` exists only on `info` (what to show) and `promote-upgrade`
-  (where to find the staged logic it registers).
+- `--use-build` exists only on `info` (what to show). register-logic looks
+  the logic up in the record, else the build.
 
 ## The record
 
@@ -108,7 +108,7 @@ leaves no file to sign.
 | `input.ts`, `errors.ts`, `output.ts` | boundary parsers and brands; tagged errors and their text; Output |
 | `config.ts` | Profile, DeployerAddress, the environment values commands read |
 | `keys.ts` | Keys |
-| `chain.ts` | Provider, the PlanningContext read, UTxO and registration lookups |
+| `chain.ts` | Provider, the PlanningContext read, UTxO lookups |
 | `tx.ts` | PlanningContext, TxPlan, compile, trace labels, script helpers |
 | `signing.ts` | transaction files, signing, compileReported, sign-and-submit, combine-signatures |
 | `datum.ts` | datum codecs: signers (duplicate keys kept), terms, FederatedOps, logic_round |

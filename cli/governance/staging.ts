@@ -24,7 +24,6 @@ import * as Contracts from "../../contract_blueprint";
 import {
   deployerUtxo,
   deployerUtxoAt,
-  ensureRegistered,
   firstUtxoAt,
   planningContext,
   Provider,
@@ -470,13 +469,6 @@ export const migrateFederatedOpsProgram = (input: {
         `Mitigation logic reward account: ${createRewardAccount(mitigationLogicHash, networkId)}`,
       );
     }
-    yield* ensureRegistered(network, [
-      { label: "Logic (v2)", scriptHash: logicHash },
-      ...(Option.isSome(mitigationLogicScript)
-        ? [{ label: "Mitigation Logic", scriptHash: mitigationLogicHash }]
-        : []),
-    ]);
-
     const { address: deployer, utxo: feeUtxo } = yield* deployerUtxo(
       txHash,
       txIndex,

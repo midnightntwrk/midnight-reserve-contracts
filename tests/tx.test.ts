@@ -145,7 +145,6 @@ describe("compile on the emulator", () => {
             Layer.succeed(Provider)({
               parameters: refuse(),
               unspentOutputs: () => refuse(),
-              rewardAccountRegistered: () => refuse(),
               submit: () => refuse(),
               isConfirmed: () => refuse(),
             }),

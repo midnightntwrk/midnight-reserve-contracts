@@ -34,12 +34,12 @@ chain from its mempool.
 |---|---|---|
 | `sign-and-submit` | positional `<json-file>` | a transaction file or a deployment file; `--no-sign-deployer` leaves the deployer's signature out |
 | `combine-signatures` | `--tx <file>` and positional `<witness-file...>` | witnesses from `cardano-cli transaction witness` or CIP-30 wallets; adds the deployer's signature and submits |
-| `change-*`, `stage-upgrade`, `promote-upgrade`, `migrate-federated-ops`, `register-cnight-mint-logic`, `run-cnight-mint-mainnet`, `merge-utxos` | `--tx-hash`, `--tx-index` | the deployer UTxO that pays the fee; it must carry no reference script. Pick it from the deployer's unspent outputs (Kupo `/matches/{address}?unspent`), never from a transaction's outputs: a transaction's output listing on an explorer also shows its collateral-return output, which exists only if that transaction failed phase 2; after a successful transaction the CLI refuses it as not found |
+| `change-*`, `stage-upgrade`, `promote-upgrade`, `migrate-federated-ops`, `register-cnight-mint-logic`, `register-logic`, `run-cnight-mint-mainnet`, `merge-utxos` | `--tx-hash`, `--tx-index` | the deployer UTxO that pays the fee; it must carry no reference script. Pick it from the deployer's unspent outputs (Kupo `/matches/{address}?unspent`), never from a transaction's outputs: a transaction's output listing on an explorer also shows its collateral-return output, which exists only if that transaction failed phase 2; after a successful transaction the CLI refuses it as not found |
 | `change-*`, `stage-upgrade`, `promote-upgrade` | `--no-sign` | leave the authorities' signatures out (signing reads `TECH_AUTH_PRIVATE_KEYS` and `COUNCIL_PRIVATE_KEYS`) |
 | `change-terms` | `--hash`, `--url` | `--hash` is the document hash (64 hex chars); `--url` is plain text, stored as hex |
 | `mint-staging-state`, `stage-upgrade`, `promote-upgrade` | `--validator <name>` | e.g. `council`, `federated-ops` |
 | `stage-upgrade` | `--new-logic-hash` | a hash in the record or in the build; a build-only logic is copied into the record |
-| `promote-upgrade` | `--use-build` | look the staged logic up in the build instead of the record |
+| `register-logic` | `--logic-hash` | the logic to register as a stake credential, from the record, else the build; needed once per logic hash before main withdraws through it (`stage-upgrade` and `promote-upgrade` register nothing) |
 | `deploy`, `deploy-staging-track` | `--components` | only those transactions; a deploy without it on a test environment replaces the record |
 | `info` | `--save` | writes `info.json` and `address-report.md` under `release/<env>/` |
 
@@ -49,7 +49,7 @@ chain from its mempool.
 staged:
 
 ```
-stage-upgrade → sign-and-submit → promote-upgrade → sign-and-submit → migrate-federated-ops
+stage-upgrade → sign-and-submit → register-logic → sign-and-submit → promote-upgrade → sign-and-submit → migrate-federated-ops
 ```
 
 ## Full sequence
@@ -86,10 +86,11 @@ just cli simple-tx -n <env>
 just build <env>
 just cli mint-staging-state -n <env> --validator <name>
 just cli stage-upgrade -n <env> --validator <name> --new-logic-hash <v2-logic-hash> --tx-hash <h> --tx-index <i>
+just cli register-logic -n <env> --logic-hash <v2-logic-hash> --tx-hash <h> --tx-index <i>
 just cli promote-upgrade -n <env> --validator <name> --tx-hash <h> --tx-index <i>
 just cli migrate-federated-ops -n <env> --tx-hash <h> --tx-index <i>
 
-# Back to v1: stage and promote the v1 logic hash from the record
+# Back to v1: stage and promote the v1 logic hash from the record (already registered)
 just cli stage-upgrade -n <env> --validator <name> --new-logic-hash <v1-logic-hash> --tx-hash <h> --tx-index <i>
 just cli promote-upgrade -n <env> --validator <name> --tx-hash <h> --tx-index <i>
 

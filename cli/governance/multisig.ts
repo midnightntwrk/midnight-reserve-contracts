@@ -28,7 +28,6 @@ import { Effect, Option, Result } from "effect";
 import * as Contracts from "../../contract_blueprint";
 import {
   deployerUtxo,
-  ensureRegistered,
   firstUtxoAt,
   planningContext,
   scriptUtxos,
@@ -298,7 +297,6 @@ export const resolveAuthority = (
   scope: "Staging" | "Main",
   govAuth: Script,
   councilMainUtxo: Option.Option<TransactionUnspentOutput>,
-  environment: Environment,
 ) =>
   Effect.gen(function* () {
     const output = yield* Output;
@@ -318,9 +316,6 @@ export const resolveAuthority = (
     yield* output.log(
       `Required council signers: ${council.required}/${council.total}`,
     );
-    yield* ensureRegistered(environment, [
-      { label: `${scope} Gov Auth`, scriptHash: govAuth.hash() },
-    ]);
     const authority: GovernanceAuthority = {
       ...utxos,
       govAuth,

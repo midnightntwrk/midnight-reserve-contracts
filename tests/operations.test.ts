@@ -7,7 +7,7 @@
  * each command builds its transaction over the emulator and
  * sign-and-submit gets it accepted by the ledger. The validators refuse
  * the v1 federated-ops logic's migration and a cNIGHT run whose logic
- * fails; the registration checks refuse what the chain reports.
+ * fails.
  */
 import { mkdtempSync, readFileSync } from "fs";
 import { tmpdir } from "os";
@@ -27,11 +27,10 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
 import { ConfigProvider, Effect, Layer, Option } from "effect";
 import * as Contracts from "../contract_blueprint";
-import { ensureRegistered, Provider, refuseRegistered } from "../cli/chain";
+import { Provider } from "../cli/chain";
 import { DeployedScripts, DeployerAddress, Profile } from "../cli/config";
 import { ContractResolver } from "../cli/contracts/resolver";
 import {
-  planRegisterCnightMintLogic,
   planRunCnightMint,
   registerCnightMintLogicProgram,
   runCnightMintProgram,
@@ -44,18 +43,13 @@ import {
 } from "../cli/governance/staging";
 import {
   planRegisterGovAuth,
+  planRegisterScript,
   registerGovAuthProgram,
 } from "../cli/governance/two-stage";
-import { PreconditionFailed, StakeNotRegistered } from "../cli/errors";
 import type { TxHash, TxIndex } from "../cli/input";
 import { Keys } from "../cli/keys";
 import { signAndSubmitProgram } from "../cli/signing";
-import {
-  compile,
-  createRewardAccount,
-  type PlanningContext,
-  type TxPlan,
-} from "../cli/tx";
+import { compile, type PlanningContext, type TxPlan } from "../cli/tx";
 import { operationsScenario } from "./helpers/operations-scenario";
 import { captureOutput } from "./helpers/output";
 import { planJson } from "./helpers/wallet-scenario";
@@ -256,10 +250,10 @@ describe("plans equal the reference's for the same inputs (L2)", () => {
   it.live("register-cnight-mint-logic", () =>
     Effect.gen(function* () {
       const base = yield* setup();
-      const plan = planRegisterCnightMintLogic(
+      const plan = planRegisterScript(
         frozen(base, "register-cnight-mint-logic", {
           feeUtxo: base.scenario.utxos.fee,
-          cnightMintLogic: base.scripts.cnightMintLogic,
+          script: base.scripts.cnightMintLogic,
           feePadding: 50_000n,
         }),
       );
@@ -500,77 +494,6 @@ describe("each command's transaction is accepted by the emulator ledger (L3)", (
           `Confirmed: Run cNIGHT Mint Mainnet Transaction - ${tx.getId()}`,
         );
         expect(tx.body().withdrawals()?.size).toBe(2);
-      }),
-  );
-});
-
-describe("the registration checks read Provider.rewardAccountRegistered", () => {
-  /** A Provider that answers only the registration read: Some(registered) for the accounts in `registered`, Some(false) for any other. */
-  const answering = (registered: readonly RewardAccount[]) =>
-    Layer.succeed(Provider)({
-      parameters: Effect.die("not read"),
-      unspentOutputs: () => Effect.die("not read"),
-      submit: () => Effect.die("not read"),
-      isConfirmed: () => Effect.die("not read"),
-      rewardAccountRegistered: (account) =>
-        Effect.succeed(Option.some(registered.includes(account))),
-    });
-  const GOV_AUTH = "11".repeat(28);
-  const STAGING_GOV_AUTH = "22".repeat(28);
-  const accountOf = (hash: string) =>
-    createRewardAccount(hash, NetworkId.Testnet);
-
-  it.live("refuseRegistered names the scripts the chain already holds", () =>
-    Effect.gen(function* () {
-      const error = yield* Effect.flip(
-        Effect.provide(
-          refuseRegistered("register-gov-auth", "preview", [
-            { label: "Main Gov Auth", scriptHash: GOV_AUTH },
-            { label: "Staging Gov Auth", scriptHash: STAGING_GOV_AUTH },
-          ]),
-          answering([accountOf(STAGING_GOV_AUTH)]),
-        ),
-      );
-      expect(error).toEqual(
-        new PreconditionFailed({
-          command: "register-gov-auth",
-          refusal: {
-            _tag: "AlreadyRegistered",
-            environment: "preview",
-            scripts: [
-              { label: "Staging Gov Auth", scriptHash: STAGING_GOV_AUTH },
-            ],
-          },
-        }),
-      );
-    }),
-  );
-
-  it.live(
-    "ensureRegistered lists the reward accounts the chain does not hold",
-    () =>
-      Effect.gen(function* () {
-        const error = yield* Effect.flip(
-          Effect.provide(
-            ensureRegistered("preview", [
-              { label: "cNIGHT Mint Forever", scriptHash: GOV_AUTH },
-              { label: "cNIGHT Mint Logic", scriptHash: STAGING_GOV_AUTH },
-            ]),
-            answering([accountOf(GOV_AUTH)]),
-          ),
-        );
-        expect(error).toEqual(
-          new StakeNotRegistered({
-            environment: "preview",
-            accounts: [
-              {
-                label: "cNIGHT Mint Logic",
-                scriptHash: STAGING_GOV_AUTH,
-                rewardAccount: accountOf(STAGING_GOV_AUTH),
-              },
-            ],
-          }),
-        );
       }),
   );
 });

@@ -38,6 +38,7 @@ import {
 import {
   promoteUpgradeProgram,
   registerGovAuthProgram,
+  registerLogicProgram,
   stageUpgradeProgram,
 } from "./governance/two-stage";
 import {
@@ -603,15 +604,7 @@ const promoteUpgrade = Command.make(
   governanceTxFlags(
     "promote-upgrade",
     {},
-    {
-      useBuild: Flag.Boolean("use-build").pipe(
-        Flag.withDescription(
-          "Look the staged logic up in the build output instead of the deployed record",
-        ),
-        Flag.withDefault(false),
-      ),
-      validator: upgradeValidator("promote"),
-    },
+    { validator: upgradeValidator("promote") },
   ),
   promoteUpgradeProgram,
 ).pipe(
@@ -674,6 +667,26 @@ const registerCnightMintLogic = Command.make(
 ).pipe(
   Command.withDescription(
     "Register cNIGHT mint logic script as a stake credential",
+  ),
+  withServices,
+);
+
+const registerLogic = Command.make(
+  "register-logic",
+  {
+    ...feeTxFlags("register-logic"),
+    logicHash: parsed("logic-hash", (text) =>
+      Effect.fromResult(parseScriptHash(text)),
+    ).pipe(
+      Flag.withDescription(
+        "Logic script hash to register (56 hex chars, 28 bytes), e.g. the staged logic before promote-upgrade",
+      ),
+    ),
+  },
+  registerLogicProgram,
+).pipe(
+  Command.withDescription(
+    "Register a logic script as a stake credential, by its hash",
   ),
   withServices,
 );
@@ -757,6 +770,7 @@ export const commands = [
   promoteUpgrade,
   registerGovAuth,
   registerCnightMintLogic,
+  registerLogic,
   runCnightMintMainnet,
   generateKey,
   signAndSubmit,
