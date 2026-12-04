@@ -36,10 +36,12 @@ import {
 import { Emulator, EmulatorProvider } from "@blaze-cardano/emulator";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
-import { ConfigProvider, Effect, Layer, Option, Result } from "effect";
+import { ConfigProvider, Effect, Layer, Logger, Option, Result } from "effect";
 import { Provider } from "../cli/chain";
+import { ProviderError, renderError } from "../cli/errors";
 import { Keys } from "../cli/keys";
 import {
+  chainCheck,
   combineSignaturesProgram,
   mergeWitnesses,
   readTransactionFile,
@@ -701,6 +703,93 @@ describe("submission on the emulator", () => {
           ),
         );
         expect(error).toMatchObject({ _tag: "InputParseError", source: path });
+      }),
+  );
+});
+
+describe("the chain check after compile", () => {
+  /** chainCheck of the golden transaction over a Provider whose evaluation is `evaluate`; `logs` collects what it logs. */
+  const checking = (
+    evaluate: Option.Option<() => Effect.Effect<void, ProviderError>>,
+  ) => {
+    const logs: string[] = [];
+    const run = Effect.provide(
+      chainCheck("change-council", goldenTx, []),
+      Layer.mergeAll(
+        Layer.succeed(Provider)({
+          parameters: Effect.die("not read"),
+          unspentOutputs: () => Effect.die("not read"),
+          evaluate,
+          submit: () => Effect.die("not read"),
+          isConfirmed: () => Effect.die("not read"),
+        }),
+        captureOutput().layer,
+        Logger.layer([
+          Logger.make(({ message }) => void logs.push(String(message))),
+        ]),
+      ),
+    );
+    return { run, logs };
+  };
+  const failing = (error: ProviderError) =>
+    Option.some(() => Effect.fail(error));
+
+  it.live.each([
+    [
+      "a timeout",
+      new ProviderError({
+        op: "evaluateTransaction",
+        cause: new Error("timed out after 30s"),
+        retryable: true,
+        reason: "Timeout",
+      }),
+    ],
+    [
+      "a closed connection",
+      new ProviderError({
+        op: "evaluateTransaction",
+        cause: new Error("WebSocket connection closed"),
+        retryable: false,
+      }),
+    ],
+  ] as const)("%s skips the check with a warning", ([, error]) =>
+    Effect.gen(function* () {
+      const { run, logs } = checking(failing(error));
+      yield* run;
+      expect(logs.join("\n")).toContain("chain check skipped");
+    }),
+  );
+
+  it.live("no chain service skips the check with a warning", () =>
+    Effect.gen(function* () {
+      const { run, logs } = checking(Option.none());
+      yield* run;
+      expect(logs.join("\n")).toContain("chain check skipped");
+    }),
+  );
+
+  it.live(
+    "a rejection from the evaluation stops the command, with Ogmios's error",
+    () =>
+      Effect.gen(function* () {
+        // Ogmios's JSON-RPC error, as Blaze's Ogmios client throws it and the Provider wraps it.
+        const rejection = JSON.stringify({
+          code: 3117,
+          message: "Some transaction inputs are unknown",
+        });
+        const { run, logs } = checking(
+          failing(
+            new ProviderError({
+              op: "evaluateTransaction",
+              cause: Object.assign(new Error(rejection), { code: 3117 }),
+              retryable: false,
+            }),
+          ),
+        );
+        const error = yield* Effect.flip(run);
+        expect(error._tag).toBe("TxBuildError");
+        expect(renderError(error)).toContain(rejection);
+        expect(logs).toEqual([]);
       }),
   );
 });
