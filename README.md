@@ -125,6 +125,14 @@ emulator instead):
 
 Both are read as secrets, so a hosted endpoint may carry its API key in the URL.
 
+Before a command runs, the CLI checks that both are on the chain `--network`
+names and refuses them otherwise: Ogmios's Shelley genesis (network magic,
+network and start time) must be mainnet's, preprod's, or preview's for preview,
+qanet, govnet and devnet; for local it must be midnight-node's local-environment
+chain (magic 42, testnet; its start changes on every boot, so it is not checked);
+and Kupo's recent
+checkpoints must be on Ogmios's chain.
+
 ### Deployment Directory Structure
 
 Deployment artifacts are organized by environment name under `deployments/`:

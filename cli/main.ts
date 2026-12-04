@@ -7,6 +7,7 @@ import * as NodeRuntime from "@effect/platform-node/NodeRuntime";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { Cause, Console, Effect, Exit, Layer, Option } from "effect";
 import { Command } from "effect/cli";
+import { FetchHttpClient } from "effect/http";
 import packageJson from "../package.json" with { type: "json" };
 import { commands } from "./commands";
 import { DeployedScripts, envLayer, loggingLayer } from "./config";
@@ -53,7 +54,12 @@ Command.run(root, { version: packageJson.version }).pipe(
     }),
   ),
   Effect.provide(
-    Layer.mergeAll(Keys.layer, Output.layer, DeployedScripts.layer),
+    Layer.mergeAll(
+      FetchHttpClient.layer,
+      Keys.layer,
+      Output.layer,
+      DeployedScripts.layer,
+    ),
   ),
   // Exit code 1 on any failure, an interrupt included.
   NodeRuntime.runMain({
