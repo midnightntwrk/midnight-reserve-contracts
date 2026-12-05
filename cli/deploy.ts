@@ -483,6 +483,7 @@ const runDeployment = (options: {
     };
 
     const built: Built[] = [];
+    const txs: Transaction[] = [];
     let ctx: PlanningContext<undefined> = first;
     for (const [i, step] of steps.entries()) {
       const deployment = yield* step.deployment(setup, oneShots[i]);
@@ -493,8 +494,10 @@ const runDeployment = (options: {
           resolved: deployment,
         }),
         { ...ctx, command: `${command}/${step.name}` },
+        txs,
       );
       built.push(builtOf(step.name, tx));
+      txs.push(tx);
       ctx = afterTransaction(ctx, tx);
     }
 
