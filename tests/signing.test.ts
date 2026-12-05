@@ -50,6 +50,7 @@ import {
   signAndWrite,
   signerFor,
   signTransaction,
+  unsubmittedInputs,
   writeTransaction,
 } from "../cli/signing";
 import { compile, type TxPlan } from "../cli/tx";
@@ -792,4 +793,29 @@ describe("the chain check after compile", () => {
         expect(logs).toEqual([]);
       }),
   );
+});
+
+describe("the chain check's extra inputs", () => {
+  it("are only outputs of the command's earlier transactions, never a chain UTxO", () => {
+    const chainInput = new TransactionInput(TransactionId("ab".repeat(32)), 0n);
+    const earlierInput = new TransactionInput(GOLDEN_ID, 1n);
+    const tx = Transaction.fromCbor(goldenTx.toCbor());
+    const body = tx.body();
+    body.setInputs(
+      CborSet.fromCore([chainInput.toCore(), earlierInput.toCore()], (core) =>
+        TransactionInput.fromCore(core),
+      ),
+    );
+    tx.setBody(body);
+
+    const extras = unsubmittedInputs(tx, [goldenTx]);
+    expect(extras.map((utxo) => utxo.input().toCore())).toEqual([
+      earlierInput.toCore(),
+    ]);
+    expect(extras[0].output().toCbor()).toBe(
+      goldenTx.body().outputs()[1].toCbor(),
+    );
+    // A standalone transaction has no earlier ones: its inputs all come from the chain.
+    expect(unsubmittedInputs(tx, [])).toEqual([]);
+  });
 });

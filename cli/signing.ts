@@ -19,7 +19,7 @@ import {
   initCrypto,
   Transaction,
   type TransactionId,
-  type TransactionUnspentOutput,
+  TransactionUnspentOutput,
   TransactionWitnessSet,
   TxCBOR,
   VkeyWitness,
@@ -367,10 +367,34 @@ export const chainCheck = (
     });
   });
 
-/** Compile a plan in its context, reported as the reference CLI reports it: a local check when the plan spends, references or offers UTxOs, then the chain check when the transaction runs a script, and the transaction id. The file write that follows (signAndWrite, writeTransaction) ends the same output. */
+/** The outputs of `earlier`, transactions of the same command not yet submitted, that `tx` spends, references or offers as collateral: the only inputs the chain service cannot know. A UTxO read from the chain is never one of them, so a spent one stays unknown to the evaluation. */
+export const unsubmittedInputs = (
+  tx: Transaction,
+  earlier: readonly Transaction[],
+): TransactionUnspentOutput[] => {
+  const outputs = new Map(
+    earlier.map((t) => [String(t.getId()), t.body().outputs()]),
+  );
+  const body = tx.body();
+  return [
+    ...body.inputs().values(),
+    ...(body.referenceInputs()?.values() ?? []),
+    ...(body.collateral()?.values() ?? []),
+  ].flatMap((input) => {
+    const output = outputs.get(String(input.transactionId()))?.[
+      Number(input.index())
+    ];
+    return output === undefined
+      ? []
+      : [new TransactionUnspentOutput(input, output)];
+  });
+};
+
+/** Compile a plan in its context, reported as the reference CLI reports it: a local check when the plan spends, references or offers UTxOs, then the chain check when the transaction runs a script, and the transaction id. `earlier` are the command's transactions built before this one and not yet submitted (the deploy fold). The file write that follows (signAndWrite, writeTransaction) ends the same output. */
 export const compileReported = <Resolved>(
   plan: TxPlan,
   ctx: PlanningContext<Resolved>,
+  earlier: readonly Transaction[] = [],
 ) =>
   Effect.gen(function* () {
     const output = yield* Output;
@@ -381,30 +405,7 @@ export const compileReported = <Resolved>(
     const tx = yield* compile(plan, ctx);
     if (checked) yield* output.success("Local UPLC test passed");
     if (tx.witnessSet().redeemers() !== undefined) {
-      const body = tx.body();
-      const used = new Set(
-        [
-          ...body.inputs().values(),
-          ...(body.referenceInputs()?.values() ?? []),
-          ...(body.collateral()?.values() ?? []),
-        ].map((input) => `${input.transactionId()}#${input.index()}`),
-      );
-      const known = new Map(
-        [
-          ...plan.spends.map((spend) => spend.utxo),
-          ...plan.references,
-          ...plan.collateral,
-          ...ctx.wallet.utxos,
-        ].map((utxo) => [
-          `${utxo.input().transactionId()}#${utxo.input().index()}`,
-          utxo,
-        ]),
-      );
-      yield* chainCheck(
-        ctx.command,
-        tx,
-        [...known].flatMap(([ref, utxo]) => (used.has(ref) ? [utxo] : [])),
-      );
+      yield* chainCheck(ctx.command, tx, unsubmittedInputs(tx, earlier));
     }
     yield* output.success(`Transaction built: ${tx.getId()}`);
     return tx;
