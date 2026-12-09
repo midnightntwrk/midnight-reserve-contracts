@@ -16655,8 +16655,8 @@
     {
       "name": "update: the node's ADA one lovelace lower",
       "source": {
-        "line": 177,
-        "text": "Fail if a node that the transaction spends, other than the node that a Deactivate empties, comes back with less ADA; the ADA MAY rise."
+        "line": null,
+        "text": "user decision 12-08: an Update's node ADA may fall to the ledger's min-UTxO"
       },
       "redeemer": "Update",
       "tx": {
@@ -16819,8 +16819,7 @@
         }
       },
       "expected": {
-        "result": "reject",
-        "rules": [10]
+        "result": "accept"
       }
     },
     {
