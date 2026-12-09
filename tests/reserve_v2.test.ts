@@ -37,7 +37,8 @@ import {
   TECH_WITNESS_ASSET,
 } from "./helpers/upgrade";
 
-// aiken.toml [config.default]: the staging params seed UTxO and release constants.
+// aiken.toml [config.default]: the seed UTxOs and release constants.
+const INIT_SEED_TX = "00".repeat(30) + "0102";
 const PARAMS_SEED_TX = "00".repeat(30) + "0103";
 const INITIAL_RESERVE = 6_000_000_000_873_988n;
 const RELEASE_INTERVAL_MS = 21_600_000;
@@ -75,6 +76,10 @@ const constr = (index: bigint, fields: PlutusData[]) => {
 const [INIT, RELEASE, PAUSE, UNPAUSE] = (
   ["Init", "Release", "Pause", "Unpause"] as const
 ).map((action) => serialize(Contracts.ReserveAction, action));
+
+const [MINT_INIT, BURN_INIT] = (
+  ["MintInitTokens", "BurnInitToken"] as const
+).map((action) => serialize(Contracts.InitTokenAction, action));
 
 const reserveState = (
   curve_remaining_star: bigint,
@@ -156,15 +161,30 @@ const twoStageUtxo = (
     ]).toCore(),
   });
 
-/** Diagram 10: register reserve_logic_v2's stake credential. */
-const registerLogicV2 = async (
+/** Diagram 10: register reserve_logic_v2's stake credential and mint the one-shot init tokens. */
+const registerAndMintInit = async (
   emulator: Emulator,
   blaze: Blaze<Provider, Wallet>,
+  wallet: PaymentAddress,
 ) => {
+  const seed = TransactionUnspentOutput.fromCore([
+    { index: 0, txId: TransactionId(INIT_SEED_TX) },
+    { address: wallet, value: { coins: 10_000_000n } },
+  ]);
+  emulator.addUtxo(seed);
   await emulator.expectValidTransaction(
     blaze,
     blaze
       .newTransaction()
+      .addInput(seed)
+      .addMint(
+        PolicyId(logicV2.Script.hash()),
+        new Map([
+          [AssetName(MAIN_TOKEN_HEX), 1n],
+          [AssetName(STAGING_TOKEN_HEX), 1n],
+        ]),
+        MINT_INIT,
+      )
       .addRegisterStake(
         Credential.fromCore({
           hash: Hash28ByteBase16(logicV2.Script.hash()),
@@ -224,7 +244,7 @@ describe("reserve_logic_v2 on the main track", () => {
       emulator.addUtxo(deployState);
       emulator.addUtxo(reserveNight);
 
-      await registerLogicV2(emulator, blaze);
+      await registerAndMintInit(emulator, blaze, wallet);
 
       // main_gov_auth authorizes Init (12a), Pause (14) and Unpause (15).
       const techState: Contracts.VersionedMultisig = [
@@ -310,8 +330,11 @@ describe("reserve_logic_v2 on the main track", () => {
         return authorised;
       };
 
-      // Diagram 12a: Init, under main_gov_auth, merges the forever NFT and
-      // reserve NIGHT into one Reserve UTxO holding initial_state().
+      // Diagram 12a: Init, under main_gov_auth, burns the "main" init token and
+      // merges the forever NFT and reserve NIGHT into one Reserve UTxO holding
+      // initial_state(). The burn goes in after main_gov_auth's witness mints:
+      // Blaze 0.15.4 sets a mint redeemer's index when the mint is added and
+      // does not move it when a later mint sorts before its policy.
       const initialState = reserveState(INITIAL_RESERVE, 0n, 0n, false);
       await emulator.expectValidTransaction(
         blaze,
@@ -332,6 +355,10 @@ describe("reserve_logic_v2 on the main track", () => {
                 initialState,
               ),
             ),
+        ).addMint(
+          PolicyId(logicV2.Script.hash()),
+          new Map([[AssetName(MAIN_TOKEN_HEX), -1n]]),
+          BURN_INIT,
         ),
       );
       const stateUtxo = async () =>
@@ -742,7 +769,7 @@ describe("reserve_logic_v2 on the staging track", () => {
       emulator.addUtxo(deployState);
       emulator.addUtxo(stagingNight);
 
-      await registerLogicV2(emulator, blaze);
+      await registerAndMintInit(emulator, blaze, wallet);
 
       // Diagram 11: reserve_staging_params mints its own NFT against its
       // seed UTxO.
@@ -787,8 +814,8 @@ describe("reserve_logic_v2 on the staging track", () => {
         "",
       );
 
-      // Diagram 12b: Init merges reserve_staging_forever's NFT and test NIGHT
-      // into one Reserve UTxO.
+      // Diagram 12b: Init burns the "staging" init token and merges
+      // reserve_staging_forever's NFT and test NIGHT into one Reserve UTxO.
       const initialState = reserveState(INITIAL_RESERVE, 0n, 0n, false);
       await emulator.expectValidTransaction(
         blaze,
@@ -799,6 +826,11 @@ describe("reserve_logic_v2 on the staging track", () => {
           .addReferenceInput(twoStageMain)
           .addReferenceInput(twoStageStaging)
           .addReferenceInput(params)
+          .addMint(
+            PolicyId(logicV2.Script.hash()),
+            new Map([[AssetName(STAGING_TOKEN_HEX), -1n]]),
+            BURN_INIT,
+          )
           .addWithdrawal(rewardAccount(logicV2.Script.hash()), 0n, INIT)
           .addWithdrawal(
             rewardAccount(stagingAuth.Script.hash()),
