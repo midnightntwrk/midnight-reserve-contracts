@@ -34,8 +34,8 @@ pub type ReserveAction {
 pub type InitTokenAction {
   /// Diagram 10
   MintInitTokens
-  /// Diagram 12
-  BurnInitToken
+  /// Diagram 12: burns the track's init token and mints its mark
+  BurnInitMintMark
 }
 
 /// Diagram 11: the staging track reads these in place of the compiled hashes.

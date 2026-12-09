@@ -205,41 +205,55 @@
   value: (ada: "min UTxO", "reserve_logic_v2 \"main\"": "1", "reserve_logic_v2 \"staging\"": staging),
 )
 
-/// The reserve's NIGHT UTxO that Init reads; not spent. Its NIGHT `R` becomes the curve (user
-/// decision, 12-09).
-#let night_ref(forever, night) = (
+/// The reserve's NIGHT UTxO that Init spends and marks: ADA and at least
+/// `release_initial_reserve_star` of NIGHT (user decision, 12-09).
+#let night_in(forever, night) = (
   name: "Reserve NIGHT",
   address: raw(forever),
-  reference: true,
-  value: (ada: [`a`], (night): [`R`]),
+  redeemer: [`0`, unread],
+  value: (ada: [`a`], (night): [`n`]),
+)
+
+/// The reserve's NIGHT UTxO once Init marks it: the same NIGHT and the track's mark.
+#let night_marked(forever, night, mark) = (
+  name: "Reserve NIGHT",
+  address: [#raw(forever), no stake part],
+  value: (ada: [$>=$ `a`], (night): [`n`], ("reserve_logic_v2 " + mark): "1"),
 )
 
 #let init_out = state(
-  c: [`R`, the NIGHT of the reference input],
+  c: [`release_initial_reserve_star`],
   q: [0],
   s: [`release_anchor_posix_ms`],
   paused: [`False`],
 )
 
 #let init_checks = [
-  Init checks: the transaction burns exactly one init token of its track; the
-  state output datum equals `initial_state(R)`; no NIGHT input at the forever
-  address and no other output there; and a reference input at the forever
-  address holds ADA and NIGHT and nothing else. Its NIGHT `R` is PR 406's
-  `initial_reward_reserve`, and the state starts with `curve_remaining_star`
-  equal to it (user decision, 12-09). The NIGHT UTxO stays
-  separate from the state UTxO, as in diagram 13. Init does not read the
-  state input's datum: it writes `initial_state(R)` whatever was there (user
-  decision, 11-17). Init runs once per track because its init token is
-  minted once, against the seed UTxO, and Init burns it. Release, Pause and
-  Unpause refuse a state input whose datum is not a `ReserveRewardState`,
-  such as the deploy datum, and any mint or burn under reserve_logic_v2's
-  policy. The burn (mint purpose, redeemer `BurnInitToken`, user decision,
-  11-17) passes only when the transaction's reserve_logic_v2 withdrawal
-  carries redeemer `Init` (read from the transaction's redeemers) and the
-  policy's whole mint is exactly −1 of that track's token: `"main"` when
-  reserve_logic_v2 is the main `logic`, `"staging"` otherwise. So no other
-  transaction can burn an init token, and a staging Init or Release cannot
+  Init checks: the transaction burns exactly one init token of its track and
+  mints exactly one mark of its track; the state output datum equals
+  `initial_state()`, whose `curve_remaining_star` is
+  `release_initial_reserve_star` from aiken.toml, PR 406's
+  `initial_reward_reserve` (user decision, 12-09); the one other input at the
+  forever address holds ADA and NIGHT `n` $>=$ `release_initial_reserve_star` and nothing else;
+  and the second output, at the forever address, holds the same NIGHT and the
+  mark and nothing else, with at least the input's ADA and no datum. The marked UTxO's
+  NIGHT never falls below `curve_remaining_star`, since each Release takes
+  `Δ` from both, and NIGHT beyond the compiled amount is never released. An
+  input of the forever script under any other address fails the
+  transaction. The NIGHT UTxO stays separate from the state UTxO, as in
+  diagram 13. Init does not read the state input's datum: it writes
+  `initial_state()` whatever was there (user decision, 11-17). Init runs
+  once per track because its init token is minted once, against the seed
+  UTxO, and Init burns it. Release, Pause and Unpause refuse a state input
+  whose datum is not a `ReserveRewardState`, such as the deploy datum, and
+  any mint or burn under reserve_logic_v2's policy. The burn and mark (mint
+  purpose, redeemer `BurnInitMintMark`, user decision, 11-17) pass only when
+  the transaction's reserve_logic_v2 withdrawal carries redeemer `Init`
+  (read from the transaction's redeemers), and Init requires the policy's
+  whole mint to be exactly −1 of the track's init token and +1 of its mark:
+  `"main"` and `"mark_main"` when reserve_logic_v2 is the main `logic`,
+  `"staging"` and `"mark_staging"` otherwise. So no other transaction can
+  burn an init token or mint a mark, and a staging Init or Release cannot
   burn `"main"`. The holder of the init tokens (the deployer) submits Init,
   and the governance of its track authorizes it, as it does a Pause (user
   decision, 12-09): main_gov_auth with its `mitigation_auth` on the main
@@ -393,11 +407,12 @@
         init_tokens_in([`s` (0 or 1)]),
         funding,
         main_ref,
-        night_ref("reserve_forever", "NIGHT"),
+        night_in("reserve_forever", "NIGHT"),
         ..gov_refs("main_gov_threshold"),
       ),
       outputs: (
         state_out(init_out),
+        night_marked("reserve_forever", "NIGHT", "\"mark_main\""),
         (
           name: "Change",
           address: "deploying wallet",
@@ -410,7 +425,8 @@
         ),
       ),
       mint: (
-        "reserve_logic_v2 \"main\" (BurnInitToken)": (qty: -1, variables: (:)),
+        "reserve_logic_v2 \"main\" (BurnInitMintMark)": (qty: -1, variables: (:)),
+        "reserve_logic_v2 \"mark_main\" (BurnInitMintMark)": (qty: 1, variables: (:)),
         ..gov_mint,
       ),
       withdraws: (
@@ -427,13 +443,13 @@
         spends the wallet UTxO holding `"main"` and burns it. The holder of
         the init tokens (the deployer) submits Init, once. \
         Output order (user decision, 11-17): the contract checks that the
-        state output is outputs[0]; no later output may sit at
-        reserve_forever. The `"staging"` token, if diagram 12b has not burned
+        state output is outputs[0] and the marked NIGHT output outputs[1]; no
+        later output may sit at reserve_forever. The `"staging"` token, if diagram 12b has not burned
         it yet, stays in the deployer's change; the contract checks nothing
         about it (user decision, 11-17). \
         #init_checks \
         Before the promote (diagram 17), the current reserve_logic's Merge
-        must gather the reserve's NIGHT into the one UTxO Init reads. \
+        must gather the reserve's NIGHT into the one UTxO Init marks. \
         Inputs and reference inputs appear in no particular order.
       ],
     ),
@@ -465,11 +481,12 @@
           value: (ada: "min UTxO", "reserve_staging_params token": "1"),
           datum: ("ReserveStagingParams": ""),
         ),
-        night_ref("reserve_staging_forever", "test NIGHT"),
+        night_in("reserve_staging_forever", "test NIGHT"),
         ..gov_refs("staging_gov_threshold"),
       ),
       outputs: (
         state_out(init_out, forever: "reserve_staging_forever"),
+        night_marked("reserve_staging_forever", "test NIGHT", "\"mark_staging\""),
         (
           name: "Change",
           address: "deploying wallet",
@@ -482,7 +499,8 @@
         ),
       ),
       mint: (
-        "reserve_logic_v2 \"staging\" (BurnInitToken)": (qty: -1, variables: (:)),
+        "reserve_logic_v2 \"staging\" (BurnInitMintMark)": (qty: -1, variables: (:)),
+        "reserve_logic_v2 \"mark_staging\" (BurnInitMintMark)": (qty: 1, variables: (:)),
         ..gov_mint,
       ),
       withdraws: (
@@ -493,7 +511,7 @@
       ),
       signatures: ([the deploying wallet's key], ..gov_signatures),
       notes: note[
-        The same Init code as diagram 12a; only the token differs (user
+        The same Init code as diagram 12a; only the tokens differ (user
         decision, 11-13). On the staging track (reserve_logic_v2 is staged,
         not yet on main) Init spends the wallet UTxO from diagram 10, which
         holds both init tokens, and burns `"staging"` against the staging
@@ -505,8 +523,8 @@
         the staging track. The holder of the init tokens (the deployer)
         submits Init, once, after diagrams 16 and 11. \
         Output order (user decision, 11-17): the contract checks that the
-        state output is outputs[0]; no later output may sit at
-        reserve_staging_forever. The `"main"` token stays in the deployer's
+        state output is outputs[0] and the marked NIGHT output outputs[1]; no
+        later output may sit at reserve_staging_forever. The `"main"` token stays in the deployer's
         change until diagram 12a burns it; the contract checks nothing about
         it (user decision, 11-17). \
         #init_checks \
@@ -524,7 +542,7 @@
           name: "Reserve NIGHT",
           address: [`reserve_forever`],
           redeemer: [`0`, unread],
-          value: (ada: [`a`], "NIGHT": [`n`]),
+          value: (ada: [`a`], "NIGHT": [`n`], "reserve_logic_v2 \"mark_main\"": "1"),
         ),
         (name: "Funding", address: "any wallet", value: (ada: "min UTxO + fee")),
         main_ref,
@@ -539,9 +557,8 @@
         (
           name: "Reserve NIGHT",
           address: [`reserve_forever`, no stake part],
-          value: (ada: [$>=$ `a`], "NIGHT": [`n − Δ`]),
-          datum: ("none or inline": ""),
-        ),
+          value: (ada: [$>=$ `a`], "NIGHT": [`n − Δ`, none if 0], "reserve_logic_v2 \"mark_main\"": "1"),
+                ),
         state_out(state(
           c: [`c − Δ`],
           q: [`q + Δ`],
@@ -559,16 +576,19 @@
         PR 406, rules 1-8. Anyone may submit a release.
         `Δ = min(c, ⌈c × release_factor_n / release_factor_d⌉)`, with the constants from
         aiken.toml. The transaction spends one state input and one NIGHT
-        input at reserve_forever. The NIGHT input holds only ADA and NIGHT
-        (`cnight_policy`, `cnight_name`). The transaction spends no ICS UTxO,
+        input at reserve_forever, the one Init marked (user decision, 12-09):
+        it holds only ADA, NIGHT (`cnight_policy`, `cnight_name`) and the
+        mark, which stays on the NIGHT output. An input of the forever script
+        under any other address fails the transaction. The transaction spends no ICS UTxO,
         so the ICS gains exactly `Δ`. None of the three outputs carries a
         reference script: the ICS output as the state and NIGHT outputs (user
-        decision, 12-09). \
+        decision, 12-09), and the NIGHT output carries no datum (PR 406 rule 5). \
         Output order (user decision, 11-17): the contract checks the first
         three outputs by position: the ICS output, then the reserve NIGHT
         output, then the state output; change and any other outputs follow,
         and none of them may sit at the ICS or at reserve_forever. \
-        Staging track: reserve_staging_forever replaces reserve_forever, and
+        Staging track: reserve_staging_forever replaces reserve_forever,
+        `"mark_staging"` replaces `"mark_main"`, and
         the two-stage staging UTxO and the staging params of diagram 11 join
         the reference inputs. The staging params name the NIGHT policy, the
         forever script and the destination. \
