@@ -248,7 +248,8 @@ fn bytes(n: Int) -> ByteArray {
   }
 }
 
-// Datum (rule 2): owner, pool_id and reward_address lengths, and owner not the script.
+// Datum (rule 2): owner, pool_id and reward_address lengths; the owner may be the script
+// (user decision, 12-08).
 
 test lock_owner_hash_27_bytes() fail {
   locks(DelegationLock { ..staking, owner: VerificationKey(bytes(27)) })
@@ -266,7 +267,7 @@ test lock_owner_script_hash_27_bytes() fail {
   locks(DelegationLock { ..staking, owner: Script(bytes(27)) })
 }
 
-test lock_owner_night_staking() fail {
+test lock_owner_night_staking() {
   locks(DelegationLock { ..staking, owner: Script(own) })
 }
 
@@ -302,10 +303,10 @@ test update_reward_address_33_bytes() fail {
   updates(DelegationLock { ..staking, reward_address: bytes(33) })
 }
 
-// Datum (rule 2): the return address's payment credential holds a 28-byte hash and is not
-// the script; its stake part is free.
+// Datum (rule 2): the return address's payment credential holds a 28-byte hash and may be
+// the script (user decision, 12-08); its stake part is free.
 
-test lock_return_address_night_staking() fail {
+test lock_return_address_night_staking() {
   locks(
     DelegationLock { ..staking, return_address: Address(Script(own), None) },
   )
@@ -350,8 +351,8 @@ test lock_return_address_with_stake_part() {
   )
 }
 
-test update_return_address_night_staking() fail {
-  // Signed by the owner and the input's return key, so only rule 2 decides.
+test update_return_address_night_staking() {
+  // Signed by the owner and the input's return key.
   updates_under(
     staking,
     DelegationLock { ..staking, return_address: Address(Script(own), None) },
@@ -740,6 +741,18 @@ test update_adds_cnight() {
 
 test update_keeps_cnight() {
   updates(staking)
+}
+
+test update_keeps_no_cnight() {
+  withdraw(
+    update_tx(lock_input(deposit, 0, staking), lock_output(deposit, 0, staking)),
+  )
+}
+
+test update_adds_cnight_to_a_lock_without_cnight() fail {
+  withdraw(
+    update_tx(lock_input(deposit, 0, staking), lock_output(deposit, 1, staking)),
+  )
 }
 
 test update_removes_one_star() fail {

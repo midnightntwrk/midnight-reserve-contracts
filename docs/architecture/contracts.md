@@ -112,18 +112,18 @@ Each transaction these four contracts take part in is drawn, with its rules, in 
 ### night_staking
 
 - **Role.** Holds delegation locks, the cNIGHT a holder stakes behind one pool (staking MIP, PR 421, rules 1 to 8). One script is the token's policy, the locks' address and a stake credential (`night_staking.ak:44-46`).
-- **Shape.** One `else(ctx)` with `when info is`, as main's validators (`night_staking.ak:47-331`):
+- **Shape.** One `else(ctx)` with `when info is`, as main's validators (`night_staking.ak:47-336`):
   - `Minting` and `Spending` only require the script's own withdrawal (rule 6, `:63-77`).
-  - `Withdrawing` reads the redeemer `StakingAction` (`:37-42`): `Lock`, `Update`, `Unbond` or `Unlock`, each with one transaction shape (MIP 421 rule 7), and runs every other rule once per transaction (`:79-322`).
-  - `Publishing` accepts a stake credential registration; everything else fails, so no vote or proposal passes (rule 8, `:324-328`).
+  - `Withdrawing` reads the redeemer `StakingAction` (`:37-42`): `Lock`, `Update`, `Unbond` or `Unlock`, each with one transaction shape (MIP 421 rule 7), and runs every other rule once per transaction (`:79-327`).
+  - `Publishing` accepts a stake credential registration; everything else fails, so no vote or proposal passes (rule 8, `:329-333`).
 - **Where each rule lives**, in `Withdrawing` and its three helpers:
   - Rule 7: one `foldr` over the inputs finds at most one input at the address (`:84-98`); each action expects none (`Lock`) or one, places the lock first among the outputs, and refuses any other output at the address or carrying the token with `no_script_output` (`lib/staking/script.ak:22-36`).
-  - Lock (`:101-131`): rule 1 (`:112-113`), rule 2 (the helper `lock_output` at `:333-372`), and rule 2's reference input of the pool's node (`:126-127`, the helper `pool_registered` at `:423-452`, which finds the node with `must_find` and `is_singleton`).
-  - A lock's value is matched whole, ADA, the token and cNIGHT and nothing else, by `to_dict |> to_pairs` in the helper `lock_value` (`:374-421`), for the spent lock and every new one.
-  - Update (`:133-199`): rule 3; under the owner, the pool's node is read only when `pool_id` changes (`:178-182`), and `return_address` changes only under the input return address's payment credential too (`:170-177`); that credential alone may change `return_address` and nothing else (`:184-197`).
-  - Unbond (`:201-253`): rule 3, `unbond_at` set to exactly the validity upper bound (`:231`), the datum rebuilt field by field; the ADA only keeps `lock_deposit_lovelace`, as at an Update.
-  - Unlock (`:255-321`): rule 4, the burn and the delay (`:273-287`), and the payout as the first output, exactly ADA and cNIGHT (`:289-308`); a lock without cNIGHT unlocks at once, whatever its `unbond_at`.
-  - Rule 5, through `check_auth` (`lib/staking/script.ak:8-20`): the owner authorizes a Lock (`:129-130`) and an Update (`:162-183`); the owner or the input return address's payment credential authorizes an Unbond (`:243-252`) and an Unlock (`:310-320`).
+  - Lock (`:101-131`): rule 1 (`:112-113`), rule 2 (the helper `lock_output` at `:338-375`), and rule 2's reference input of the pool's node (`:126-127`, the helper `pool_registered` at `:426-455`, which finds the node with `must_find` and `is_singleton`).
+  - A lock's value is matched whole, ADA, the token and cNIGHT and nothing else, by `to_dict |> to_pairs` in the helper `lock_value` (`:377-424`), for the spent lock and every new one. The owner and the return address's payment credential may be `Script(night_staking)` (user decision, 12-08); such a credential authorizes every transaction, since each withdraws from night_staking.
+  - Update (`:133-204`): rule 3; under the owner, the cNIGHT never falls and a lock without cNIGHT gets none (`:169-174`, user decision, 12-08), the pool's node is read only when `pool_id` changes (`:183-187`), and `return_address` changes only under the input return address's payment credential too (`:175-182`); that credential alone may change `return_address` and nothing else (`:189-202`).
+  - Unbond (`:206-258`): rule 3, `unbond_at` set to exactly the validity upper bound (`:236`), the datum rebuilt field by field; the ADA only keeps `lock_deposit_lovelace`, as at an Update.
+  - Unlock (`:260-326`): rule 4, the burn and the delay (`:278-292`), and the payout as the first output, exactly ADA and cNIGHT (`:294-313`); a lock without cNIGHT unlocks at once, whatever its `unbond_at`.
+  - Rule 5, through `check_auth` (`lib/staking/script.ak:8-20`): the owner authorizes a Lock (`:129-130`) and an Update (`:162-188`); the owner or the input return address's payment credential authorizes an Unbond (`:248-257`) and an Unlock (`:315-325`).
 - **The types** are the datum `DelegationLock`, with `return_address` between `reward_address` and `unbond_at` as #421 orders it (`night_staking.ak:17-33`), and the redeemer `StakingAction`; `z_night_staking_types` puts both in the blueprint (`validator_types_v2.ak:15-23`).
 
 ### night_registration
@@ -139,7 +139,7 @@ Each transaction these four contracts take part in is drawn, with its rules, in 
   - Rule 9, the crch order: one helper, `crch_less` (`:482-494`), compares the lengths first and, for equal lengths, the bytes with `builtin.less_than_bytearray`, so `#""` is the smallest key (user decision, 11-18). Every comparison in the crch list goes through it: Init (`:125`) and Create (`:311-312`, with `crch_below` at `:515-521`). The pool list compares `pool_id` with `builtin.less_than_bytearray` (`:313-314`, `pool_below` at `:532-539`).
   - Rule 9, sorted lists: Init, in one `foldr2` over the outputs that places the Reserved nodes first, in crch order, and the Tail last (`:101-142`); Create, where each new key sorts above its anchor's old link and below its anchor's key and the new node takes the old links (`:305-318`); Deactivate, whose anchor's `prev_pool` is the node's `pool_id` (`:252-253`); and the pool-list membership in `pool_link` (`:523-530`).
   - Rule 10, Create: one mint (`:344-345`), output order and relinked anchors, one anchor for `CreateOneAnchor` and two for `CreateTwoAnchors` (`:346-404`), cold key (`:405-406`) and delegation certificate (`:320-341`).
-  - Rule 10, Update (`:190-219`) and Deactivate (`:255-282`); outputs after the nodes go through `no_script_output` (`lib/staking/script.ak:22-36`). A spent node never comes back with less ADA, except the node a Deactivate empties.
+  - Rule 10, Update (`:190-218`) and Deactivate (`:254-281`); outputs after the nodes go through `no_script_output` (`lib/staking/script.ak:22-36`). A spent anchor never comes back with less ADA; the node an Update changes may fall to the ledger's min-UTxO (user decision, 12-08), and the node a Deactivate empties may fall too.
 - **The types** are the datum `Node` (`Tail`, `Reserved`, `Registration`, with `prev_crch` and `prev_pool` links) and the redeemer `RegistrationAction` (`lib/registration/types.ak:3-35`); `z_night_registration_types` puts both in the blueprint (`validator_types_v2.ak:25-33`).
 
 ### reserve_logic_v2
