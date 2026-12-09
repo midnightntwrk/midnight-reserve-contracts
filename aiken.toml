@@ -74,7 +74,7 @@ encoding = "hex"
 # night_staking reads the registration set at this script hash (rule 2, Output). A placeholder
 # until night_registration is built; its build writes the real hash here.
 [config.default.night_registration_hash]
-bytes = "14074999df79b194e5a3d2fb96774430fed7bcb6e729711e3afff108"
+bytes = "cd49a10bf6cb1983d84be2e3342f3761b7ab3cdd2e33bf83cee77313"
 encoding = "hex"
 
 [config.default.reserve_logic_v2_init_one_shot_hash]
