@@ -23,6 +23,8 @@ release_factor_d = 1000000000000000
 release_interval_ms = 21600000
 release_anchor_posix_ms = 0
 release_max_validity_window_ms = 3600000
+# reserve_logic_v2 init tokens' seed UTxO (diagram 10): a placeholder until the deploy picks one.
+reserve_logic_v2_init_one_shot_index = 0
 # reserve_staging_params NFT's seed UTxO (diagram 11): a placeholder until the deploy picks one.
 reserve_staging_params_one_shot_index = 0
 cnight_name = "NIGHT"
@@ -74,6 +76,10 @@ encoding = "hex"
 # until night_registration is built; its build writes the real hash here.
 [config.default.night_registration_hash]
 bytes = "ac6d1ce0b429926458c26fb759e9c264a8a5efd4b4a53f7b8eca3d38"
+encoding = "hex"
+
+[config.default.reserve_logic_v2_init_one_shot_hash]
+bytes = "0000000000000000000000000000000000000000000000000000000000000102"
 encoding = "hex"
 
 [config.default.staging_gov_auth_hash]
@@ -304,6 +310,8 @@ release_factor_d = 1000000000000000
 release_interval_ms = 21600000
 release_anchor_posix_ms = 4102444800000
 release_max_validity_window_ms = 3600000
+# reserve_logic_v2 init tokens' seed UTxO (diagram 10): a placeholder until the deploy picks one.
+reserve_logic_v2_init_one_shot_index = 0
 # reserve_staging_params NFT's seed UTxO (diagram 11): a placeholder until the deploy picks one.
 reserve_staging_params_one_shot_index = 0
 candidate_nonce="preview"
@@ -354,6 +362,10 @@ encoding = "hex"
 # until night_registration is built; its build writes the real hash here.
 [config.preview.night_registration_hash]
 bytes = "00000000000000000000000000000000000000000000000000000a11"
+encoding = "hex"
+
+[config.preview.reserve_logic_v2_init_one_shot_hash]
+bytes = "0000000000000000000000000000000000000000000000000000000000000102"
 encoding = "hex"
 
 [config.preview.staging_gov_auth_hash]
@@ -584,6 +596,8 @@ release_factor_d = 1000000000000000
 release_interval_ms = 21600000
 release_anchor_posix_ms = 4102444800000
 release_max_validity_window_ms = 3600000
+# reserve_logic_v2 init tokens' seed UTxO (diagram 10): a placeholder until the deploy picks one.
+reserve_logic_v2_init_one_shot_index = 0
 # reserve_staging_params NFT's seed UTxO (diagram 11): a placeholder until the deploy picks one.
 reserve_staging_params_one_shot_index = 0
 candidate_nonce="qanet"
@@ -634,6 +648,10 @@ encoding = "hex"
 # until night_registration is built; its build writes the real hash here.
 [config.qanet.night_registration_hash]
 bytes = "00000000000000000000000000000000000000000000000000000a11"
+encoding = "hex"
+
+[config.qanet.reserve_logic_v2_init_one_shot_hash]
+bytes = "0000000000000000000000000000000000000000000000000000000000000102"
 encoding = "hex"
 
 [config.qanet.staging_gov_auth_hash]
@@ -864,6 +882,8 @@ release_factor_d = 1000000000000000
 release_interval_ms = 21600000
 release_anchor_posix_ms = 4102444800000
 release_max_validity_window_ms = 3600000
+# reserve_logic_v2 init tokens' seed UTxO (diagram 10): a placeholder until the deploy picks one.
+reserve_logic_v2_init_one_shot_index = 0
 # reserve_staging_params NFT's seed UTxO (diagram 11): a placeholder until the deploy picks one.
 reserve_staging_params_one_shot_index = 0
 candidate_nonce="govnet"
@@ -914,6 +934,10 @@ encoding = "hex"
 # until night_registration is built; its build writes the real hash here.
 [config.govnet.night_registration_hash]
 bytes = "00000000000000000000000000000000000000000000000000000a11"
+encoding = "hex"
+
+[config.govnet.reserve_logic_v2_init_one_shot_hash]
+bytes = "0000000000000000000000000000000000000000000000000000000000000102"
 encoding = "hex"
 
 [config.govnet.staging_gov_auth_hash]
@@ -1144,6 +1168,8 @@ release_factor_d = 1000000000000000
 release_interval_ms = 21600000
 release_anchor_posix_ms = 4102444800000
 release_max_validity_window_ms = 3600000
+# reserve_logic_v2 init tokens' seed UTxO (diagram 10): a placeholder until the deploy picks one.
+reserve_logic_v2_init_one_shot_index = 0
 # reserve_staging_params NFT's seed UTxO (diagram 11): a placeholder until the deploy picks one.
 reserve_staging_params_one_shot_index = 0
 candidate_nonce="devnet"
@@ -1194,6 +1220,10 @@ encoding = "hex"
 # until night_registration is built; its build writes the real hash here.
 [config.devnet.night_registration_hash]
 bytes = "00000000000000000000000000000000000000000000000000000a11"
+encoding = "hex"
+
+[config.devnet.reserve_logic_v2_init_one_shot_hash]
+bytes = "0000000000000000000000000000000000000000000000000000000000000102"
 encoding = "hex"
 
 [config.devnet.staging_gov_auth_hash]
@@ -1424,6 +1454,8 @@ release_factor_d = 1000000000000000
 release_interval_ms = 21600000
 release_anchor_posix_ms = 4102444800000
 release_max_validity_window_ms = 3600000
+# reserve_logic_v2 init tokens' seed UTxO (diagram 10): a placeholder until the deploy picks one.
+reserve_logic_v2_init_one_shot_index = 0
 # reserve_staging_params NFT's seed UTxO (diagram 11): a placeholder until the deploy picks one.
 reserve_staging_params_one_shot_index = 0
 candidate_nonce="preprod"
@@ -1475,6 +1507,10 @@ encoding = "hex"
 # until night_registration is built; its build writes the real hash here.
 [config.preprod.night_registration_hash]
 bytes = "00000000000000000000000000000000000000000000000000000a11"
+encoding = "hex"
+
+[config.preprod.reserve_logic_v2_init_one_shot_hash]
+bytes = "0000000000000000000000000000000000000000000000000000000000000102"
 encoding = "hex"
 
 [config.preprod.staging_gov_auth_hash]
@@ -1706,6 +1742,8 @@ release_factor_d = 1000000000000000
 release_interval_ms = 21600000
 release_anchor_posix_ms = 4102444800000
 release_max_validity_window_ms = 3600000
+# reserve_logic_v2 init tokens' seed UTxO (diagram 10): a placeholder until the deploy picks one.
+reserve_logic_v2_init_one_shot_index = 0
 # reserve_staging_params NFT's seed UTxO (diagram 11): a placeholder until the deploy picks one.
 reserve_staging_params_one_shot_index = 0
 candidate_nonce="mainnet"
@@ -1757,6 +1795,10 @@ encoding = "hex"
 # until night_registration is built; its build writes the real hash here.
 [config.mainnet.night_registration_hash]
 bytes = "00000000000000000000000000000000000000000000000000000a11"
+encoding = "hex"
+
+[config.mainnet.reserve_logic_v2_init_one_shot_hash]
+bytes = "0000000000000000000000000000000000000000000000000000000000000102"
 encoding = "hex"
 
 [config.mainnet.staging_gov_auth_hash]
@@ -1987,6 +2029,8 @@ release_factor_d = 1000000000000000
 release_interval_ms = 60000
 release_anchor_posix_ms = 0
 release_max_validity_window_ms = 600000
+# reserve_logic_v2 init tokens' seed UTxO (diagram 10): a placeholder until the deploy picks one.
+reserve_logic_v2_init_one_shot_index = 0
 # reserve_staging_params NFT's seed UTxO (diagram 11): a placeholder until the deploy picks one.
 reserve_staging_params_one_shot_index = 0
 candidate_nonce="local"
@@ -2038,6 +2082,10 @@ encoding = "hex"
 # until night_registration is built; its build writes the real hash here.
 [config.local.night_registration_hash]
 bytes = "00000000000000000000000000000000000000000000000000000a11"
+encoding = "hex"
+
+[config.local.reserve_logic_v2_init_one_shot_hash]
+bytes = "0000000000000000000000000000000000000000000000000000000000000102"
 encoding = "hex"
 
 [config.local.staging_gov_auth_hash]

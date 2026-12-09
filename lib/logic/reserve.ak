@@ -5,12 +5,14 @@ use aiken/interval.{Finite}
 use cardano/address.{Address, Script}
 use cardano/assets.{PolicyId, to_dict}
 use cardano/certificate.{RegisterCredential}
-use cardano/script_context.{Publishing, ScriptInfo, Withdrawing}
-use cardano/transaction.{InlineDatum, Output, Redeemer, Transaction}
+use cardano/script_context.{Minting, Publishing, ScriptInfo, Withdrawing}
+use cardano/transaction.{
+  InlineDatum, Output, OutputReference, Redeemer, Transaction, Withdraw,
+}
 use config
 use logic/types_v2.{
-  Init, Pause, Release, ReserveAction, ReserveRewardState, ReserveStagingParams,
-  Unpause,
+  BurnInitToken, Init, InitTokenAction, MintInitTokens, Pause, Release,
+  ReserveAction, ReserveRewardState, ReserveStagingParams, Unpause,
 }
 use upgradable/two_stage_upgrade.{validate_running}
 use utils.{foldr2, get_input_state_by_policy, must_find}
@@ -28,9 +30,10 @@ pub fn initial_state() -> ReserveRewardState {
 }
 
 /// reserve_logic_v2: PR 406's Cardano Reserve Release, diagrams 10 and 12–15
-/// (docs/transactions/reserve.typ). Withdraw and publish; no spend or mint.
-/// After Init merges the forever NFT and the reserve NIGHT into one UTxO, every
-/// Release, Pause and Unpause spends and returns that single UTxO.
+/// (docs/transactions/reserve.typ). Mint, withdraw and publish; no spend.
+/// Each track's Init burns its one-shot init token ("main" or "staging") and
+/// merges the forever NFT and reserve NIGHT into one UTxO; every Release, Pause
+/// and Unpause spends and returns that single UTxO.
 pub fn reserve_release(
   transaction: Transaction,
   redeemer: Redeemer,
@@ -39,17 +42,51 @@ pub fn reserve_release(
   main_forever_hash: ScriptHash,
   main_destination_hash: ScriptHash,
   staging_params_policy: PolicyId,
+  init_one_shot_ref: OutputReference,
 ) -> Bool {
   let Transaction {
     inputs,
     reference_inputs,
     outputs,
+    mint,
     withdrawals,
+    redeemers,
     validity_range,
     ..
   } = transaction
 
   when info is {
+    Minting(own_policy) -> {
+      expect action: InitTokenAction = redeemer
+
+      when action is {
+        // Diagram 10: each track's init token is minted once, against the seed UTxO.
+        MintInitTokens -> {
+          let Pair(_, own_tokens) =
+            mint
+              |> to_dict
+              |> to_pairs
+              |> must_find(fn(pair) { pair.1st == own_policy })
+
+          expect _ =
+            must_find(
+              inputs,
+              fn(input) { input.output_reference == init_one_shot_ref },
+            )
+
+          ( own_tokens |> to_pairs ) == [Pair("main", 1), Pair("staging", 1)]
+        }
+
+        // Diagram 12: the withdrawal's Init checks that its track's init token is burned.
+        BurnInitToken -> {
+          expect Some(withdraw_redeemer) =
+            find_key(redeemers, Withdraw(Script(own_policy)))
+
+          withdraw_redeemer == as_data(Init)
+        }
+      }
+    }
+
     Withdrawing(Script(own_hash)) -> {
       expect action: ReserveAction = redeemer
 
@@ -85,13 +122,14 @@ pub fn reserve_release(
       // The governance, with its mitigation_auth once that is set, authorizes an
       // Init, a Pause or an Unpause (user decision, 12-09), and is read only when
       // one of them runs.
-      let forever, night_policy, destination, track_authorized <-
+      let forever, night_policy, destination, init_token, track_authorized <-
         fn(callback) {
           if builtin.un_b_data(main_logic) == own_hash {
             callback(
               main_forever_hash,
               config.cnight_policy,
               main_destination_hash,
+              "main",
               fn() {
                 validate_running(
                   builtin.un_b_data(main_auth),
@@ -112,6 +150,7 @@ pub fn reserve_release(
               forever_script_hash,
               cnight_test_policy,
               destination_hash,
+              "staging",
               fn() {
                 let staging_nft =
                   as_data([Pair(two_stage_hash, [Pair("staging", 1)])])
@@ -274,13 +313,18 @@ pub fn reserve_release(
         state_out.address == forever_address,
         state_out.reference_script == None,
         when action is {
-          // Init ignores the state input's datum. Under its track's governance it
+          // Init ignores the state input's datum. Under its track's governance,
+          // it burns the track's one-shot init token ("main" or "staging") and
           // merges the pre-Init forever-NFT UTxO (no NIGHT) and the reserve NIGHT
           // UTxO (at least the compiled initial reserve) into one Reserve UTxO
-          // holding the forever NFT, the NIGHT and initial_state(). Once merged,
-          // the state UTxO carries NIGHT, so Init cannot run again while NIGHT
-          // remains, and Freeze disables track_authorized() permanently.
+          // holding the forever NFT, the NIGHT and initial_state().
           Init -> {
+            let Pair(_, own_tokens) =
+              mint
+                |> to_dict
+                |> to_pairs
+                |> must_find(fn(pair) { pair.1st == own_hash })
+
             expect Some((
               night_in_lovelace,
               [Pair(night_in_policy, night_in_assets)],
@@ -290,6 +334,7 @@ pub fn reserve_release(
 
             and {
               track_authorized(),
+              ( own_tokens |> to_pairs ) == [Pair(init_token, -1)],
               as_data(state_in_tokens) == forever_nft,
               night_in_policy == night_policy,
               night_in_name == config.cnight_name,
