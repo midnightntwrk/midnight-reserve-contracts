@@ -5,14 +5,12 @@ use aiken/interval.{Finite}
 use cardano/address.{Address, Script}
 use cardano/assets.{PolicyId, to_dict}
 use cardano/certificate.{RegisterCredential}
-use cardano/script_context.{Minting, Publishing, ScriptInfo, Withdrawing}
-use cardano/transaction.{
-  InlineDatum, NoDatum, Output, OutputReference, Redeemer, Transaction, Withdraw,
-}
+use cardano/script_context.{Publishing, ScriptInfo, Withdrawing}
+use cardano/transaction.{InlineDatum, Output, Redeemer, Transaction}
 use config
 use logic/types_v2.{
-  BurnInitMintMark, Init, InitTokenAction, MintInitTokens, Pause, Release,
-  ReserveAction, ReserveRewardState, ReserveStagingParams, Unpause,
+  Init, Pause, Release, ReserveAction, ReserveRewardState, ReserveStagingParams,
+  Unpause,
 }
 use upgradable/two_stage_upgrade.{validate_running}
 use utils.{foldr2, get_input_state_by_policy, must_find}
@@ -30,7 +28,9 @@ pub fn initial_state() -> ReserveRewardState {
 }
 
 /// reserve_logic_v2: PR 406's Cardano Reserve Release, diagrams 10 and 12–15
-/// (docs/transactions/reserve.typ). Mint, withdraw and publish; no spend.
+/// (docs/transactions/reserve.typ). Withdraw and publish; no spend or mint.
+/// After Init merges the forever NFT and the reserve NIGHT into one UTxO, every
+/// Release, Pause and Unpause spends and returns that single UTxO.
 pub fn reserve_release(
   transaction: Transaction,
   redeemer: Redeemer,
@@ -39,51 +39,17 @@ pub fn reserve_release(
   main_forever_hash: ScriptHash,
   main_destination_hash: ScriptHash,
   staging_params_policy: PolicyId,
-  init_one_shot_ref: OutputReference,
 ) -> Bool {
   let Transaction {
     inputs,
     reference_inputs,
     outputs,
-    mint,
     withdrawals,
-    redeemers,
     validity_range,
     ..
   } = transaction
 
   when info is {
-    Minting(own_policy) -> {
-      expect action: InitTokenAction = redeemer
-
-      let Pair(_, own_tokens) =
-        mint
-          |> to_dict
-          |> to_pairs
-          |> must_find(fn(pair) { pair.1st == own_policy })
-
-      when action is {
-        // Diagram 10: each token is minted once, against the seed UTxO.
-        MintInitTokens -> {
-          expect _ =
-            must_find(
-              inputs,
-              fn(input) { input.output_reference == init_one_shot_ref },
-            )
-
-          ( own_tokens |> to_pairs ) == [Pair("main", 1), Pair("staging", 1)]
-        }
-
-        // Diagram 12: the withdrawal's Init checks exactly what is burned and minted.
-        BurnInitMintMark -> {
-          expect Some(withdraw_redeemer) =
-            find_key(redeemers, Withdraw(Script(own_policy)))
-
-          withdraw_redeemer == as_data(Init)
-        }
-      }
-    }
-
     Withdrawing(Script(own_hash)) -> {
       expect action: ReserveAction = redeemer
 
@@ -116,26 +82,16 @@ pub fn reserve_release(
       // Everything that depends on the track, decided once. The main track has the
       // compiled hashes and the governance of the two-stage main UTxO; the staging
       // track diagram 11's params and the governance of the two-stage staging UTxO.
-      // Each track's Init burns its init token and mints its mark, which then sits
-      // on that track's one reserve NIGHT UTxO. The governance, with its
-      // mitigation_auth once that is set, authorizes an Init, a Pause or an Unpause
-      // (user decision, 12-09), and is read only when one of them runs.
-      let
-        forever,
-        night_policy,
-        destination,
-        mark,
-        init_mint,
-        track_authorized,
-      <-
+      // The governance, with its mitigation_auth once that is set, authorizes an
+      // Init, a Pause or an Unpause (user decision, 12-09), and is read only when
+      // one of them runs.
+      let forever, night_policy, destination, track_authorized <-
         fn(callback) {
           if builtin.un_b_data(main_logic) == own_hash {
             callback(
               main_forever_hash,
               config.cnight_policy,
               main_destination_hash,
-              "mark_main",
-              [Pair("main", -1), Pair("mark_main", 1)],
               fn() {
                 validate_running(
                   builtin.un_b_data(main_auth),
@@ -156,8 +112,6 @@ pub fn reserve_release(
               forever_script_hash,
               cnight_test_policy,
               destination_hash,
-              "mark_staging",
-              [Pair("mark_staging", 1), Pair("staging", -1)],
               fn() {
                 let staging_nft =
                   as_data([Pair(two_stage_hash, [Pair("staging", 1)])])
@@ -203,34 +157,34 @@ pub fn reserve_release(
 
       let destination_cred = Script(destination)
 
-      let own_tokens = find_key(mint |> to_dict |> to_pairs, own_hash)
+      let forever_nft_pair = Pair(forever, [Pair("", 1)])
 
-      let forever_nft = as_data([Pair(forever, [Pair("", 1)])])
+      let forever_nft = as_data([forever_nft_pair])
 
-      // The reserve NIGHT UTxO's tokens once marked: `night` NIGHT, none after the
-      // release that empties it, and the track's mark, in policy order.
-      let marked_night =
+      // The single Reserve UTxO's tokens once initialized: the forever NFT and
+      // `night` NIGHT (none after the release that empties it), in policy order.
+      let reserve_tokens =
         fn(night) {
-          let mark_tokens = Pair(own_hash, [Pair(mark, 1)])
-
-          let night_tokens =
-            Pair(night_policy, [Pair(config.cnight_name, night)])
-
           if night == 0 {
-            as_data([mark_tokens])
-          } else if builtin.less_than_bytearray(night_policy, own_hash) {
-            as_data([night_tokens, mark_tokens])
+            forever_nft
           } else {
-            as_data([mark_tokens, night_tokens])
+            let night_tokens =
+              Pair(night_policy, [Pair(config.cnight_name, night)])
+
+            if builtin.less_than_bytearray(night_policy, forever) {
+              as_data([night_tokens, forever_nft_pair])
+            } else {
+              as_data([forever_nft_pair, night_tokens])
+            }
           }
         }
 
-      // At the forever address the transaction spends the state (only ADA and
-      // the forever NFT) and at most one reserve NIGHT UTxO; an input of the
-      // forever script under any other address fails the transaction (RV1).
+      // At the forever address the transaction spends the state UTxO (carrying the
+      // forever NFT) and, in Init only, one pre-Init reserve NIGHT UTxO; an input
+      // of the forever script under any other address fails the transaction (RV1).
       // Release spends nothing at the destination: PR 406 rule 5's ICS gains
       // exactly release_delta (Release only, user decision, 11-17). Each value is
-      // read once: the state's ADA, and the NIGHT input's ADA and tokens.
+      // read once.
       let
         state,
         night_in,
@@ -248,10 +202,10 @@ pub fn reserve_release(
 
               expect [Pair(_, lovelace)] = to_pairs(ada_tokens)
 
-              if as_data(tokens) == forever_nft {
+              if find_key(tokens, forever) != None {
                 expect None = found
 
-                return(Some((input.output, lovelace)), night)
+                return(Some((input.output, lovelace, tokens)), night)
               } else {
                 expect None = night
 
@@ -269,22 +223,15 @@ pub fn reserve_release(
           },
         )
 
-      expect Some((state_in, state_in_lovelace)) = state
+      expect Some((state_in, state_in_lovelace, state_in_tokens)) = state
 
-      // The state output by position: third in Release (diagram 13), first
-      // otherwise (diagrams 12, 14 and 15). The reserve NIGHT output is second
-      // in Init and Release.
+      // The reserve output by position: second in Release (after the ICS output,
+      // diagram 13), first otherwise (diagrams 12, 14 and 15).
       let state_out, rest <-
         fn(callback) {
           when action is {
             Release -> {
-              expect [_, _, state_out, ..rest] = outputs
-
-              callback(state_out, rest)
-            }
-
-            Init -> {
-              expect [state_out, _, ..rest] = outputs
+              expect [_, state_out, ..rest] = outputs
 
               callback(state_out, rest)
             }
@@ -294,27 +241,6 @@ pub fn reserve_release(
 
               callback(state_out, rest)
             }
-          }
-        }
-
-      // Init and Release: the reserve NIGHT output holds `night` NIGHT and the
-      // mark, at the forever address, with at least the input's ADA (rule 8) and
-      // no datum (rule 5).
-      let night_out_holds =
-        fn(night_in_lovelace, night) {
-          expect [_, night_out, ..] = outputs
-
-          expect [Pair(_, night_out_ada), ..night_out_tokens] =
-            night_out.value |> to_dict |> to_pairs
-
-          expect [Pair(_, night_out_lovelace)] = night_out_ada |> to_pairs
-
-          and {
-            as_data(night_out_tokens) == marked_night(night),
-            night_out.address == forever_address,
-            night_out.reference_script == None,
-            night_out_lovelace >= night_in_lovelace,
-            night_out.datum == NoDatum,
           }
         }
 
@@ -345,21 +271,16 @@ pub fn reserve_release(
         )
 
       and {
-        as_data(state_out_tokens) == forever_nft,
         state_out.address == forever_address,
         state_out.reference_script == None,
-        state_out_lovelace >= state_in_lovelace,
         when action is {
-          // Init ignores the state input's datum. It runs once per track
-          // because its init token is one-shot and Init burns it, and only under
-          // its track's governance. It marks the reserve NIGHT UTxO it spends,
-          // which holds ADA and at least the compiled initial reserve of NIGHT and
-          // nothing else, so the NIGHT of the marked UTxO never falls below
-          // curve_remaining_star: Release takes release_delta from both (user
-          // decision, 12-09).
+          // Init ignores the state input's datum. Under its track's governance it
+          // merges the pre-Init forever-NFT UTxO (no NIGHT) and the reserve NIGHT
+          // UTxO (at least the compiled initial reserve) into one Reserve UTxO
+          // holding the forever NFT, the NIGHT and initial_state(). Once merged,
+          // the state UTxO carries NIGHT, so Init cannot run again while NIGHT
+          // remains, and Freeze disables track_authorized() permanently.
           Init -> {
-            expect Some(minted) = own_tokens
-
             expect Some((
               night_in_lovelace,
               [Pair(night_in_policy, night_in_assets)],
@@ -369,19 +290,20 @@ pub fn reserve_release(
 
             and {
               track_authorized(),
-              ( minted |> to_pairs ) == init_mint,
+              as_data(state_in_tokens) == forever_nft,
               night_in_policy == night_policy,
               night_in_name == config.cnight_name,
               night >= config.release_initial_reserve_star,
-              night_out_holds(night_in_lovelace, night),
+              state_out_lovelace >= state_in_lovelace + night_in_lovelace,
+              as_data(state_out_tokens) == reserve_tokens(night),
               state_out.datum == InlineDatum(initial_state()),
             }
           }
 
           Release -> {
-            expect InlineDatum(state_datum) = state_in.datum
+            expect None = night_in
 
-            expect None = own_tokens
+            expect InlineDatum(state_datum) = state_in.datum
 
             // Rule 1
             expect ReserveRewardState {
@@ -391,16 +313,14 @@ pub fn reserve_release(
               paused: False,
             } = state_datum
 
-            // Diagram 13: the ICS output, the reserve NIGHT output and the
-            // state output come first, in this order.
+            // Diagram 13: the ICS output and the reserve output come first, in
+            // this order.
             expect [destination_out, ..] = outputs
 
-            // Rule 7: the NIGHT input is the marked one, which holds only ADA, the
-            // compiled NIGHT and the mark.
-            expect Some((night_in_lovelace, night_in_tokens)) = night_in
-
+            // Rule 7: the single Reserve input holds ADA, the forever NFT and the
+            // compiled NIGHT, nothing else.
             expect Some(night_in_assets) =
-              find_key(night_in_tokens, night_policy)
+              find_key(state_in_tokens, night_policy)
 
             expect [Pair(_, night)] = night_in_assets |> to_pairs
 
@@ -429,14 +349,15 @@ pub fn reserve_release(
 
             and {
               // Rule 7
-              as_data(night_in_tokens) == marked_night(night),
+              as_data(state_in_tokens) == reserve_tokens(night),
               // Rule 2
               curve_remaining_star > 0,
               // Rule 3
               upper - lower <= config.release_max_validity_window_ms,
               lower >= next_interval_start_ms + config.release_interval_ms,
               // Rules 5 and 8
-              night_out_holds(night_in_lovelace, night - release_delta),
+              state_out_lovelace >= state_in_lovelace,
+              as_data(state_out_tokens) == reserve_tokens(night - release_delta),
               // Rule 5, the ICS
               destination_out.address == Address(destination_cred, None),
               destination_out.reference_script == None,
@@ -456,11 +377,9 @@ pub fn reserve_release(
           }
 
           Pause | Unpause -> {
-            expect InlineDatum(state_datum) = state_in.datum
-
-            expect None = own_tokens
-
             expect None = night_in
+
+            expect InlineDatum(state_datum) = state_in.datum
 
             expect ReserveRewardState {
               curve_remaining_star,
@@ -469,8 +388,21 @@ pub fn reserve_release(
               ..
             } = state_datum
 
+            let valid_reserve_in =
+              when find_key(state_in_tokens, night_policy) is {
+                None -> as_data(state_in_tokens) == forever_nft
+                Some(night_assets) -> {
+                  expect [Pair(_, night)] = night_assets |> to_pairs
+
+                  as_data(state_in_tokens) == reserve_tokens(night)
+                }
+              }
+
             and {
               track_authorized(),
+              valid_reserve_in,
+              state_out_lovelace >= state_in_lovelace,
+              as_data(state_out_tokens) == as_data(state_in_tokens),
               state_out.datum == InlineDatum(
                 ReserveRewardState {
                   curve_remaining_star,
