@@ -135,6 +135,10 @@ pub fn reserve_release(
             let Output { address, value, .. } = input.output
 
             if address.payment_credential == forever_cred {
+              // RV1: an input of the forever script sits at the forever address
+              // itself, with no stake part, where Midnight observes the Reserve.
+              expect address == forever_address
+
               if is_singleton(value, forever, "") {
                 expect None = found
 
@@ -228,7 +232,7 @@ pub fn reserve_release(
                   let Output { address, value, .. } = input.output
 
                   and {
-                    address.payment_credential == forever_cred,
+                    address == forever_address,
                     when value |> to_dict |> to_pairs is {
                       [_, Pair(policy, _)] -> policy == night_policy
                       _ -> False
