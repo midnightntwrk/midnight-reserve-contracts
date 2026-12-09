@@ -962,6 +962,55 @@ test d13_release_ok() {
   withdraw(release_tx(), Release)
 }
 
+/// RV1: a Release funded from a NIGHT UTxO of the forever script with a stake part,
+/// which Midnight does not observe as the Reserve.
+test d13_release_from_staked_night() fail {
+  withdraw(
+    Transaction {
+      ..release_tx(),
+      inputs: [
+        input(1, state(reserve, s0)),
+        input(
+          2,
+          Output { ..night_utxo(reserve, night, c0), address: staked(reserve) },
+        ),
+      ],
+    },
+    Release,
+  )
+}
+
+/// RV1: the state input sits at the forever script with a stake part.
+test d13_release_from_staked_state() fail {
+  withdraw(
+    Transaction {
+      ..release_tx(),
+      inputs: [
+        input(1, Output { ..state(reserve, s0), address: staked(reserve) }),
+        input(2, night_utxo(reserve, night, c0)),
+      ],
+    },
+    Release,
+  )
+}
+
+/// RV1: Init reads its NIGHT from the forever script with a stake part.
+test d12_init_night_ref_staked() fail {
+  withdraw(
+    Transaction {
+      ..init_main_tx(),
+      reference_inputs: [
+        two_stage_main(logic_hash),
+        input(
+          92,
+          Output { ..night_utxo(reserve, night, c0), address: staked(reserve) },
+        ),
+      ],
+    },
+    Init,
+  )
+}
+
 /// A Release that also spends a wallet input, the usual way to fund it.
 test d13_release_with_fee_input_ok() {
   withdraw(
