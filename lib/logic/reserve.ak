@@ -7,7 +7,7 @@ use cardano/assets.{PolicyId, to_dict}
 use cardano/certificate.{RegisterCredential}
 use cardano/script_context.{Minting, Publishing, ScriptInfo, Withdrawing}
 use cardano/transaction.{
-  DatumHash, InlineDatum, Output, OutputReference, Redeemer, Transaction,
+  DatumHash, InlineDatum, Input, Output, OutputReference, Redeemer, Transaction,
   Withdraw,
 }
 use config
@@ -19,10 +19,11 @@ use upgradable/two_stage_upgrade.{logic_is_on_main, validate_running}
 use utils.{foldr2, get_input_state_by_policy, is_singleton, must_find}
 use utils_v2.{find_key, foldr}
 
-/// The state Init writes: PR 406, Backwards Compatibility.
-pub fn initial_state() -> ReserveRewardState {
+/// The state Init writes: PR 406, Backwards Compatibility, with the NIGHT of the reserve's
+/// NIGHT UTxO that Init reads (user decision, 12-09).
+pub fn initial_state(initial_reserve_star: Int) -> ReserveRewardState {
   ReserveRewardState {
-    curve_remaining_star: config.release_initial_reserve_star,
+    curve_remaining_star: initial_reserve_star,
     cumulative_released_star: 0,
     next_interval_start_ms: config.release_anchor_posix_ms,
     paused: False,
@@ -217,8 +218,10 @@ pub fn reserve_release(
 
             expect None = night_in
 
-            // PR 406's initial_reward_reserve, read by reference.
-            expect _ =
+            // PR 406's initial reward reserve: the NIGHT of the reserve's NIGHT UTxO, read
+            // by reference, which holds ADA and NIGHT and nothing else (user decision,
+            // 12-09).
+            let Input { output: Output { value: night_ref_value, .. }, .. } =
               must_find(
                 reference_inputs,
                 fn(input) {
@@ -226,28 +229,23 @@ pub fn reserve_release(
 
                   and {
                     address.payment_credential == forever_cred,
-                    {
-                      expect [_, ..tokens] = value |> to_dict |> to_pairs
-
-                      as_data(tokens) == as_data(
-                        [
-                          Pair(
-                            night_policy,
-                            [
-                              Pair(
-                                config.cnight_name,
-                                config.release_initial_reserve_star,
-                              ),
-                            ],
-                          ),
-                        ],
-                      )
+                    when value |> to_dict |> to_pairs is {
+                      [_, Pair(policy, _)] -> policy == night_policy
+                      _ -> False
                     },
                   }
                 },
               )
 
+            expect [_,
+              Pair(_, night_ref_tokens)] =
+              night_ref_value |> to_dict |> to_pairs
+
+            expect [Pair(night_ref_name, initial_reserve_star)] =
+              to_pairs(night_ref_tokens)
+
             and {
+              night_ref_name == config.cnight_name,
               ( burned |> to_pairs ) == [
                 Pair(
                   if on_main {
@@ -258,7 +256,9 @@ pub fn reserve_release(
                   -1,
                 ),
               ],
-              state_out.datum == InlineDatum(initial_state()),
+              state_out.datum == InlineDatum(
+                initial_state(initial_reserve_star),
+              ),
             }
           }
 
