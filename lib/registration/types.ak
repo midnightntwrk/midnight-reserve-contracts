@@ -15,11 +15,13 @@ pub type Node {
     prev_pool: ByteArray,
     owner: Credential,
     crch_signature: ByteArray,
-    keys: Pairs<ByteArray, ByteArray>,
-    signatures: Pairs<ByteArray, ByteArray>,
+    /// keys, signatures and attributes are maps for Midnight; the contract reads none of
+    /// them. Typed as Data, so the datum cast walks none of their entries.
+    keys: Data,
+    signatures: Data,
     reward_address: ByteArray,
     fixed_cost: Int,
-    attributes: Pairs<ByteArray, Data>,
+    attributes: Data,
   }
 }
 

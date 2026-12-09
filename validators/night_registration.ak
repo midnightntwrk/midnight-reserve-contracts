@@ -224,7 +224,7 @@ validator night_registration {
 
             expect Some(node_b) = second
 
-            expect [node_output_after, anchor_output, ..rest] = outputs
+            expect [node_output_after, anchor_after, ..rest] = outputs
 
             let after = node_output(node_output_after, own_hash)
 
@@ -264,17 +264,18 @@ validator night_registration {
                   prev_pool: #"",
                   owner: VerificationKey(#""),
                   crch_signature: #"",
-                  keys: [],
-                  signatures: [],
+                  keys: builtin.map_data([]),
+                  signatures: builtin.map_data([]),
                   reward_address: #"",
                   fixed_cost: 0,
-                  attributes: [],
+                  attributes: builtin.map_data([]),
                 },
-                node_output(anchor_output, own_hash) == with_prev_pool(
-                  anchor_node,
-                  prev_pool,
+                anchor_output(
+                  anchor_after,
+                  own_hash,
+                  with_prev_pool(anchor_node, prev_pool),
                 ),
-                node_ada(anchor_output) >= node_ada(anchor),
+                node_ada(anchor_after) >= node_ada(anchor),
               }
 
             // Rule 10, Changes.
@@ -354,9 +355,10 @@ validator night_registration {
 
                   and {
                     no_script_output(other_outputs, own_hash),
-                    node_output(crch_output, own_hash) == with_prev_pool(
-                      with_prev_crch(anchor_node, crch),
-                      pool_id,
+                    anchor_output(
+                      crch_output,
+                      own_hash,
+                      with_prev_pool(with_prev_crch(anchor_node, crch), pool_id),
                     ),
                     node_ada(crch_output) >= node_ada(anchor),
                     inserted(anchor_node, anchor_node),
@@ -371,27 +373,32 @@ validator night_registration {
 
                   expect [pool_output, ..rest] = other_outputs
 
-                  let crch_after = node_output(crch_output, own_hash)
+                  let node_a = node_datum(anchor_a)
 
-                  let crch_input, pool_input <-
+                  let node_b = node_datum(anchor_b)
+
+                  // The crch anchor is the node whose crch link the new node takes: each node
+                  // has its own link in the crch list.
+                  let crch_input, crch_node, pool_input, pool_node <-
                     fn(return) {
-                      if crch_key(node_datum(anchor_a)) == crch_key(crch_after) {
-                        return(anchor_a, anchor_b)
+                      if crch_link(node_a) == prev_crch {
+                        return(anchor_a, node_a, anchor_b, node_b)
                       } else {
-                        return(anchor_b, anchor_a)
+                        return(anchor_b, node_b, anchor_a, node_a)
                       }
                     }
 
-                  let crch_node = node_datum(crch_input)
-
-                  let pool_node = node_datum(pool_input)
-
                   and {
                     no_script_output(rest, own_hash),
-                    crch_after == with_prev_crch(crch_node, crch),
-                    node_output(pool_output, own_hash) == with_prev_pool(
-                      pool_node,
-                      pool_id,
+                    anchor_output(
+                      crch_output,
+                      own_hash,
+                      with_prev_crch(crch_node, crch),
+                    ),
+                    anchor_output(
+                      pool_output,
+                      own_hash,
+                      with_prev_pool(pool_node, pool_id),
                     ),
                     node_ada(crch_output) >= node_ada(crch_input),
                     node_ada(pool_output) >= node_ada(pool_input),
@@ -468,6 +475,18 @@ fn node_datum(output: Output) -> Node {
   expect node: Node = datum
 
   node
+}
+
+/// An anchor's output: its input's node with one link changed, matched whole as Data. The
+/// node's size and fields were checked when it was written, and the links are outside
+/// NODE_DATUM_MAX, so neither is checked again (R1, 12-09).
+fn anchor_output(output: Output, own_hash: PolicyId, node: Node) -> Bool {
+  and {
+    output.address == Address(Script(own_hash), None),
+    output.reference_script == None,
+    is_singleton(output.value, own_hash, ""),
+    output.datum == InlineDatum(node),
+  }
 }
 
 /// A node's ADA, read from its exact value: ADA and the token, nothing else (rule 9).

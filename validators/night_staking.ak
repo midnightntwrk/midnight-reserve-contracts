@@ -28,8 +28,9 @@ pub type DelegationLock {
   return_address: Address,
   /// The POSIX time of the unbond in milliseconds; None while the lock stakes.
   unbond_at: Option<Int>,
-  /// Open map for Midnight; the contract does not read it.
-  attributes: Pairs<ByteArray, Data>,
+  /// Open map for Midnight; the contract does not read it. Typed as Data, so the datum cast
+  /// walks none of its entries.
+  attributes: Data,
 }
 
 /// The redeemer of night_staking's withdrawal: the action, each with one transaction shape
