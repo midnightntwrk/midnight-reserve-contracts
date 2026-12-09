@@ -15,8 +15,8 @@ use logic/types_v2.{
   BurnInitToken, Init, InitTokenAction, MintInitTokens, Pause, Release,
   ReserveAction, ReserveRewardState, ReserveStagingParams, Unpause,
 }
-use upgradable/two_stage_upgrade.{logic_is_on_main, validate_running}
-use utils.{foldr2, get_input_state_by_policy, is_singleton, must_find}
+use upgradable/two_stage_upgrade.{validate_running}
+use utils.{foldr2, get_input_state_by_policy, must_find}
 use utils_v2.{find_key, foldr}
 
 /// The state Init writes: PR 406, Backwards Compatibility, with the NIGHT of the reserve's
@@ -88,7 +88,33 @@ pub fn reserve_release(
     Withdrawing(Script(own_hash)) -> {
       expect action: ReserveAction = redeemer
 
-      let on_main = logic_is_on_main(reference_inputs, two_stage_hash, own_hash)
+      // The reserve two-stage main UTxO, read once: its logic decides the track,
+      // and its auth and mitigation_auth authorize a Pause or an Unpause.
+      let main_nft = as_data([Pair(two_stage_hash, [Pair("main", 1)])])
+
+      expect InlineDatum(main_datum) =
+        must_find(
+          reference_inputs,
+          fn(input) {
+            let Output { address, value, .. } = input.output
+
+            and {
+              address.payment_credential == Script(two_stage_hash),
+              {
+                expect [_, ..nft] = value |> to_dict |> to_pairs
+
+                as_data(nft) == main_nft
+              },
+            }
+          },
+        ).output.datum
+
+      expect [main_logic,
+        _,
+        main_auth,
+        main_mitigation_auth, ..] = main_datum |> builtin.un_list_data
+
+      let on_main = builtin.un_b_data(main_logic) == own_hash
 
       // Staging track: diagram 11's params.
       let forever, night_policy, destination <-
@@ -119,10 +145,13 @@ pub fn reserve_release(
 
       let own_tokens = find_key(mint |> to_dict |> to_pairs, own_hash)
 
+      let forever_nft = as_data([Pair(forever, [Pair("", 1)])])
+
       // At the forever address the transaction spends the state (only ADA and
       // the forever NFT) and at most one reserve NIGHT UTxO. Release spends
       // nothing at the destination: PR 406 rule 5's ICS gains exactly
-      // release_delta (Release only, user decision, 11-17).
+      // release_delta (Release only, user decision, 11-17). Each value is read
+      // once: the state's ADA, and the NIGHT input's pairs.
       let
         state,
         night_in,
@@ -139,14 +168,20 @@ pub fn reserve_release(
               // itself, with no stake part, where Midnight observes the Reserve.
               expect address == forever_address
 
-              if is_singleton(value, forever, "") {
+              let pairs = value |> to_dict |> to_pairs
+
+              expect [Pair(_, ada_tokens), ..tokens] = pairs
+
+              if as_data(tokens) == forever_nft {
                 expect None = found
 
-                return(Some(input.output), night)
+                expect [Pair(_, lovelace)] = to_pairs(ada_tokens)
+
+                return(Some((input.output, lovelace)), night)
               } else {
                 expect None = night
 
-                return(found, Some(value))
+                return(found, Some(pairs))
               }
             } else if address.payment_credential == destination_cred {
               expect action != Release
@@ -158,11 +193,7 @@ pub fn reserve_release(
           },
         )
 
-      expect Some(state_in) = state
-
-      expect [Pair(_, state_in_ada), ..] = state_in.value |> to_dict |> to_pairs
-
-      expect [Pair(_, state_in_lovelace)] = state_in_ada |> to_pairs
+      expect Some((state_in, state_in_lovelace)) = state
 
       // The state output by position: third in Release (diagram 13), first
       // otherwise (diagrams 12, 14 and 15).
@@ -183,7 +214,7 @@ pub fn reserve_release(
           }
         }
 
-      expect [Pair(_, state_out_ada), ..] =
+      expect [Pair(_, state_out_ada), ..state_out_tokens] =
         state_out.value |> to_dict |> to_pairs
 
       expect [Pair(_, state_out_lovelace)] = state_out_ada |> to_pairs
@@ -210,7 +241,7 @@ pub fn reserve_release(
         )
 
       and {
-        is_singleton(state_out.value, forever, ""),
+        as_data(state_out_tokens) == forever_nft,
         state_out.address == forever_address,
         state_out.reference_script == None,
         state_out_lovelace >= state_in_lovelace,
@@ -225,31 +256,10 @@ pub fn reserve_release(
             // PR 406's initial reward reserve: the NIGHT of the reserve's NIGHT UTxO, read
             // by reference, which holds ADA and NIGHT and nothing else (user decision,
             // 12-09).
-            let Input { output: Output { value: night_ref_value, .. }, .. } =
-              must_find(
-                reference_inputs,
-                fn(input) {
-                  let Output { address, value, .. } = input.output
-
-                  and {
-                    address == forever_address,
-                    when value |> to_dict |> to_pairs is {
-                      [_, Pair(policy, _)] -> policy == night_policy
-                      _ -> False
-                    },
-                  }
-                },
-              )
-
-            expect [_,
-              Pair(_, night_ref_tokens)] =
-              night_ref_value |> to_dict |> to_pairs
-
-            expect [Pair(night_ref_name, initial_reserve_star)] =
-              to_pairs(night_ref_tokens)
+            let initial_reserve_star =
+              reserve_night(reference_inputs, forever_address, night_policy)
 
             and {
-              night_ref_name == config.cnight_name,
               ( burned |> to_pairs ) == [
                 Pair(
                   if on_main {
@@ -284,11 +294,9 @@ pub fn reserve_release(
             expect [destination_out, night_out, ..] = outputs
 
             // Rule 7: the NIGHT input holds only ADA and the compiled NIGHT.
-            expect Some(night_value) = night_in
-
-            expect [
+            expect Some([
               Pair(_, night_in_ada), Pair(night_in_policy, night_in_tokens),
-            ] = night_value |> to_dict |> to_pairs
+            ]) = night_in
 
             expect [Pair(_, night_in_lovelace)] = night_in_ada |> to_pairs
 
@@ -380,21 +388,10 @@ pub fn reserve_release(
 
             // The pause authority is the `auth` on the reserve two-stage main
             // UTxO, with its `mitigation_auth` once that is set.
-            expect InlineDatum(main_datum) =
-              must_find(
-                reference_inputs,
-                fn(input) {
-                  is_singleton(input.output.value, two_stage_hash, "main")
-                },
-              ).output.datum
-
-            expect [_,
-              _, auth, mitigation_auth, ..] = main_datum |> builtin.un_list_data
-
             and {
               validate_running(
-                builtin.un_b_data(auth),
-                builtin.un_b_data(mitigation_auth),
+                builtin.un_b_data(main_auth),
+                builtin.un_b_data(main_mitigation_auth),
                 withdrawals,
               ),
               state_out.datum == InlineDatum(
@@ -415,5 +412,36 @@ pub fn reserve_release(
     Publishing { certificate: RegisterCredential { .. }, .. } -> True
 
     _ -> fail
+  }
+}
+
+/// The NIGHT of the reserve's NIGHT UTxO that Init reads: the first reference input at
+/// the forever address whose second asset is the NIGHT policy, which holds exactly ADA
+/// and one asset, `cnight_name`. Its value is read once.
+fn reserve_night(
+  reference_inputs: List<Input>,
+  forever_address: Address,
+  night_policy: PolicyId,
+) -> Int {
+  expect [input, ..rest] = reference_inputs
+
+  let Output { address, value, .. } = input.output
+
+  if address == forever_address {
+    when value |> to_dict |> to_pairs is {
+      [_, Pair(policy, tokens)] ->
+        if policy == night_policy {
+          expect [Pair(name, amount)] = to_pairs(tokens)
+
+          expect name == config.cnight_name
+
+          amount
+        } else {
+          reserve_night(rest, forever_address, night_policy)
+        }
+      _ -> reserve_night(rest, forever_address, night_policy)
+    }
+  } else {
+    reserve_night(rest, forever_address, night_policy)
   }
 }

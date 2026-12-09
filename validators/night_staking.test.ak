@@ -894,6 +894,26 @@ test unbond_with_token_quantity_2() fail {
   )
 }
 
+/// A UTxO at the script without the token is no lock: an Unbond that keeps it so fails
+/// (rule 7).
+test unbond_without_token() fail {
+  withdraw(
+    unbond_tx(
+      Input {
+        ..lock_input(deposit, 1_000, staking),
+        output: Output {
+          ..lock_output(deposit, 1_000, staking),
+          value: value(deposit, 0, 1_000),
+        },
+      },
+      Output {
+        ..lock_output(deposit, 1_000, unbonding),
+        value: value(deposit, 0, 1_000),
+      },
+    ),
+  )
+}
+
 // An unbonding lock can only be unlocked.
 
 test update_unbonding_lock_re_points_pool_id() fail {

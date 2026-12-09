@@ -113,19 +113,31 @@ validator night_staking {
             // Rule 1, Mint.
             expect [Pair("", 1)] = to_pairs(tokens)
 
-            // Rule 7, Withdrawal: the lock is the first output.
+            expect InlineDatum(datum) = output.datum
+
+            expect lock: DelegationLock = datum
+
+            let ada, _ <- lock_value(output.value, own_hash)
+
+            // Rule 7, Withdrawal: the lock is the first output. Rule 2, Output: a new
+            // lock is not unbonding, and it reads its pool's node.
             expect and {
-                output.address.payment_credential == own_cred,
+                output.address == Address(own_cred, None),
                 no_script_output(rest, own_hash),
+                output.reference_script == None,
+                ada >= config.lock_deposit_lovelace,
+                builtin.length_of_bytearray(
+                  when lock.owner is {
+                    VerificationKey(hash) -> hash
+                    Script(hash) -> hash
+                  },
+                ) == 28,
+                builtin.length_of_bytearray(lock.reward_address) == 32,
+                return_hash_28(lock.return_address),
+                lock.unbond_at == None,
+                builtin.length_of_bytearray(lock.pool_id) == 28,
+                pool_registered(reference_inputs, lock.pool_id),
               }
-
-            let lock, _, _ <- lock_output(output, own_hash)
-
-            // Rule 2, Output: a new lock is not unbonding.
-            expect None = lock.unbond_at
-
-            // Rule 2, Output.
-            expect pool_registered(reference_inputs, lock.pool_id)
 
             // Rule 5, Owner authorization.
             check_auth(lock.owner, extra_signatories, withdrawals)
@@ -137,11 +149,13 @@ validator night_staking {
             expect [output, ..rest] = outputs
 
             // Rule 7, Withdrawal: the new lock is the first output, and nothing is
-            // minted.
+            // minted. The output keeps the input's address and reference script, which
+            // the Lock checked.
             expect None = find_key(mint |> to_dict |> to_pairs, own_hash)
 
             expect and {
-                output.address.payment_credential == own_cred,
+                output.address == input.address,
+                output.reference_script == None,
                 no_script_output(rest, own_hash),
               }
 
@@ -149,15 +163,25 @@ validator night_staking {
 
             expect before: DelegationLock = datum
 
+            expect InlineDatum(after_datum) = output.datum
+
+            expect after: DelegationLock = after_datum
+
             let _, cnight_before <- lock_value(input.value, own_hash)
 
-            let after, _, cnight_after <- lock_output(output, own_hash)
+            let ada_after, cnight_after <- lock_value(output.value, own_hash)
 
-            // Rule 3, Output.
+            // Rule 3, Output. Rule 2, Output, for what may change: the ADA, and a new
+            // return_address.
             expect and {
                 before.unbond_at == None,
                 after.unbond_at == None,
                 after.owner == before.owner,
+                ada_after >= config.lock_deposit_lovelace,
+                or {
+                  after.return_address == before.return_address,
+                  return_hash_28(after.return_address),
+                },
               }
 
             // Rule 5, Owner authorization.
@@ -181,10 +205,15 @@ validator night_staking {
                     withdrawals,
                   ),
                 },
-                // Rule 3, Output: only a change of pool_id reads a pool's node.
+                builtin.length_of_bytearray(after.reward_address) == 32,
+                // Rule 3, Output: only a change of pool_id reads a pool's node; an
+                // unchanged pool_id was checked when it was set.
                 or {
                   after.pool_id == before.pool_id,
-                  pool_registered(reference_inputs, after.pool_id),
+                  and {
+                    builtin.length_of_bytearray(after.pool_id) == 28,
+                    pool_registered(reference_inputs, after.pool_id),
+                  },
                 },
               },
               // The return address's payment credential alone rotates return_address and
@@ -213,37 +242,38 @@ validator night_staking {
             // is minted.
             expect None = find_key(mint |> to_dict |> to_pairs, own_hash)
 
-            expect and {
-                output.address.payment_credential == own_cred,
-                no_script_output(rest, own_hash),
-              }
-
             expect InlineDatum(datum) = input.datum
 
             expect before: DelegationLock = datum
 
-            let _, cnight_before <- lock_value(input.value, own_hash)
-
-            let after, _, cnight_after <- lock_output(output, own_hash)
-
             expect Finite(upper) = validity_range.upper_bound.bound_type
 
-            expect Some(t) = after.unbond_at
+            expect [Pair(_, output_ada), ..output_tokens] =
+              output.value |> to_dict |> to_pairs
 
-            // Rule 3, Output: only the ADA may change, and lock_output keeps it at least
-            // lock_deposit_lovelace, as at an Update.
+            // Rule 2, Output: the input is a lock, holding the token (rule 7); the
+            // output's tokens equal it.
+            let _, _ <- lock_value(input.value, own_hash)
+
+            expect [_, ..input_tokens] = input.value |> to_dict |> to_pairs
+
+            expect [Pair(_, output_lovelace)] = to_pairs(output_ada)
+
+            // Rule 3, Output: the output is its input with unbond_at set to the upper
+            // bound, matched as one Data equality; only the ADA may change, and it keeps
+            // at least lock_deposit_lovelace, as at an Update.
             expect and {
                 before.unbond_at == None,
-                t == upper,
-                after == DelegationLock {
-                  owner: before.owner,
-                  pool_id: before.pool_id,
-                  reward_address: before.reward_address,
-                  return_address: before.return_address,
-                  unbond_at: Some(t),
-                  attributes: before.attributes,
+                no_script_output(rest, own_hash),
+                output == Output {
+                  ..input,
+                  value: output.value,
+                  datum: InlineDatum(
+                    DelegationLock { ..before, unbond_at: Some(upper) },
+                  ),
                 },
-                cnight_after == cnight_before,
+                as_data(output_tokens) == as_data(input_tokens),
+                output_lovelace >= config.lock_deposit_lovelace,
               }
 
             // Rule 5, Owner authorization: the owner or the return address's payment
@@ -277,10 +307,13 @@ validator night_staking {
             let _, cnight_before <- lock_value(input.value, own_hash)
 
             // Rule 4, Burn.
-            expect and {
-                to_pairs(tokens) == [Pair("", -1)],
-                or {
-                  cnight_before == 0,
+            expect to_pairs(tokens) == [Pair("", -1)]
+
+            // Rule 4: a lock without cNIGHT unlocks at once; one with cNIGHT after the
+            // delay, paying it in the first output.
+            expect or {
+                cnight_before == 0,
+                and {
                   when before.unbond_at is {
                     Some(t) ->
                       when validity_range.lower_bound.bound_type is {
@@ -289,27 +322,22 @@ validator night_staking {
                       }
                     None -> False
                   },
-                },
-              }
+                  {
+                    expect [Output { address, value, .. }, ..] = outputs
 
-            // Rule 4, payout: the first output.
-            expect or {
-                cnight_before == 0,
-                {
-                  expect [Output { address, value, .. }, ..] = outputs
+                    expect [Pair("", _),
+                      Pair(cnight_policy, cnight_tokens)] =
+                      value |> to_dict |> to_pairs
 
-                  expect [Pair("", _),
-                    Pair(cnight_policy, cnight_tokens)] =
-                    value |> to_dict |> to_pairs
+                    expect [Pair(cnight_name, cnight)] = to_pairs(cnight_tokens)
 
-                  expect [Pair(cnight_name, cnight)] = to_pairs(cnight_tokens)
-
-                  and {
-                    address == before.return_address,
-                    cnight_policy == config.cnight_policy,
-                    cnight_name == config.cnight_name,
-                    cnight >= cnight_before,
-                  }
+                    and {
+                      address == before.return_address,
+                      cnight_policy == config.cnight_policy,
+                      cnight_name == config.cnight_name,
+                      cnight >= cnight_before,
+                    }
+                  },
                 },
               }
 
@@ -336,43 +364,14 @@ validator night_staking {
   }
 }
 
-/// Rule 2, Output, except unbond_at, which each action checks. Returns the lock, its ADA
-/// and its cNIGHT.
-fn lock_output(
-  output: Output,
-  own_hash: PolicyId,
-  return: fn(DelegationLock, Int, Int) -> result,
-) -> result {
-  expect InlineDatum(datum) = output.datum
-
-  expect lock: DelegationLock = datum
-
-  let ada, cnight <- lock_value(output.value, own_hash)
-
-  let owner_hash =
-    when lock.owner is {
+/// Rule 2, Output: the payment credential of a return address holds a 28-byte hash.
+fn return_hash_28(return_address: Address) -> Bool {
+  builtin.length_of_bytearray(
+    when return_address.payment_credential is {
       VerificationKey(hash) -> hash
       Script(hash) -> hash
-    }
-
-  let return_hash =
-    when lock.return_address.payment_credential is {
-      VerificationKey(hash) -> hash
-      Script(hash) -> hash
-    }
-
-  // Rule 2, Output.
-  expect and {
-      output.address.stake_credential == None,
-      output.reference_script == None,
-      ada >= config.lock_deposit_lovelace,
-      builtin.length_of_bytearray(owner_hash) == 28,
-      builtin.length_of_bytearray(lock.pool_id) == 28,
-      builtin.length_of_bytearray(lock.reward_address) == 32,
-      builtin.length_of_bytearray(return_hash) == 28,
-    }
-
-  return(lock, ada, cnight)
+    },
+  ) == 28
 }
 
 /// Rule 2, Output: a lock holds ADA, the token and cNIGHT, nothing else. Returns the ADA and

@@ -131,9 +131,10 @@ validator night_registration {
                       _ -> fail
                     }
                   } else {
+                    // Not at the address, so only the token is left to refuse.
                     expect and {
                         nodes == 0,
-                        no_script_output([output], own_hash),
+                        find_key(output.value |> to_dict |> to_pairs, own_hash) == None,
                       }
 
                     return(link, nodes)
@@ -175,37 +176,29 @@ validator night_registration {
 
             expect [node_output_after, ..rest] = outputs
 
-            let after = node_output(node_output_after, own_hash)
-
+            // Rule 10, Changes: active, crch, prev_crch, pool_id, prev_pool and
+            // crch_signature stay; the other fields may change.
             expect Registration {
+              active: True,
+              crch: crch_after,
+              prev_crch: prev_crch_after,
+              pool_id: pool_id_after,
+              prev_pool: prev_pool_after,
               owner: new_owner,
-              keys,
-              signatures,
-              reward_address,
-              fixed_cost,
-              attributes,
+              crch_signature: crch_signature_after,
               ..
-            } = after
+            } = node_output(node_output_after, own_hash)
 
             // Rule 10, Changes.
             expect None = find_key(mint |> to_dict |> to_pairs, own_hash)
 
             expect and {
                 no_script_output(rest, own_hash),
-                after == Registration {
-                  active: True,
-                  crch,
-                  prev_crch,
-                  pool_id,
-                  prev_pool,
-                  owner: new_owner,
-                  crch_signature,
-                  keys,
-                  signatures,
-                  reward_address,
-                  fixed_cost,
-                  attributes,
-                },
+                crch_after == crch,
+                prev_crch_after == prev_crch,
+                pool_id_after == pool_id,
+                prev_pool_after == prev_pool,
+                crch_signature_after == crch_signature,
               }
 
             // Rule 10, Changes: the owner may not hand the node to a new owner.
@@ -231,7 +224,7 @@ validator night_registration {
             let datum_b = node_datum(input_b)
 
             // The node is the active Registration whose pool_id the other input's pool
-            // link names; the other input is its pool anchor.
+            // link names; the other input is its pool anchor (rule 9, Nodes).
             let node_input, node, anchor_input, anchor_node <-
               fn(return) {
                 let a_is_node =
@@ -244,6 +237,10 @@ validator night_registration {
                 if a_is_node {
                   return(input_a, datum_a, input_b, datum_b)
                 } else {
+                  expect Registration { active: True, pool_id, .. } = datum_b
+
+                  expect pool_link(datum_a) == pool_id
+
                   return(input_b, datum_b, input_a, datum_a)
                 }
               }
@@ -256,9 +253,6 @@ validator night_registration {
               prev_pool,
               ..
             } = node
-
-            // Rule 9, Nodes.
-            expect pool_link(anchor_node) == pool_id
 
             // Rule 10, Changes: a deactivated node leaves the pool list for good.
             expect None = find_key(mint |> to_dict |> to_pairs, own_hash)
@@ -310,6 +304,10 @@ validator night_registration {
               prev_pool,
               ..
             } = node_output(new_output, own_hash)
+
+            // Rule 9, Nodes: a pool_id is set here and never changes while the node is
+            // active.
+            expect builtin.length_of_bytearray(pool_id) == 28
 
             let Pair(_, tokens) =
               mint
@@ -373,7 +371,7 @@ validator night_registration {
                     anchor_output(
                       crch_output,
                       anchor,
-                      with_prev_pool(with_prev_crch(anchor_node, crch), pool_id),
+                      with_links(anchor_node, crch, pool_id),
                     ),
                     inserted(anchor_node, anchor_node),
                   }
@@ -454,15 +452,8 @@ fn node_output(output: Output, own_hash: PolicyId) -> Node {
         builtin.length_of_bytearray(builtin.serialise_data(unlinked_datum)) <= config.node_datum_max
       },
       when node is {
-        Registration {
-          active: True,
-          pool_id,
-          owner,
-          reward_address,
-          fixed_cost,
-          ..
-        } -> and {
-            builtin.length_of_bytearray(pool_id) == 28,
+        Registration { active: True, owner, reward_address, fixed_cost, .. } ->
+          and {
             builtin.length_of_bytearray(
               when owner is {
                 VerificationKey(hash) -> hash
@@ -659,10 +650,45 @@ fn with_prev_pool(node: Node, link: ByteArray) -> Node {
   }
 }
 
+/// The node with both links set; a Reserved node has no pool link.
+fn with_links(node: Node, prev_crch: ByteArray, prev_pool: ByteArray) -> Node {
+  when node is {
+    Tail { .. } -> Tail { prev_crch, prev_pool }
+    Registration {
+      active,
+      crch,
+      pool_id,
+      owner,
+      crch_signature,
+      keys,
+      signatures,
+      reward_address,
+      fixed_cost,
+      attributes,
+      ..
+    } ->
+      Registration {
+        active,
+        crch,
+        prev_crch,
+        pool_id,
+        prev_pool,
+        owner,
+        crch_signature,
+        keys,
+        signatures,
+        reward_address,
+        fixed_cost,
+        attributes,
+      }
+    Reserved { .. } -> fail
+  }
+}
+
 /// The node with both links `#""`: NODE_DATUM_MAX leaves the links out (rule 9).
 fn unlinked(node: Node) -> Node {
   when node is {
     Reserved { crch, .. } -> Reserved { crch, prev_crch: #"" }
-    _ -> with_prev_pool(with_prev_crch(node, #""), #"")
+    _ -> with_links(node, #"", #"")
   }
 }
