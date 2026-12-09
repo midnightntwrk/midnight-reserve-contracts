@@ -8,6 +8,7 @@
 #let lock_address = [`night_staking`, no stake part]
 
 #let lock_datum = (
+  "DelegationLock (inline)": "",
   "owner": [`o`],
   "pool_id": [`p`],
   "reward_address": [`r`],
@@ -16,12 +17,13 @@
   "attributes": [`a`],
 )
 
-#let lock_in(datum: lock_datum) = (
+#let lock_in(datum: lock_datum, ref_script: none) = (
   name: "Lock",
   address: lock_address,
   redeemer: [`Void`],
-  value: (ada: [`l`], "night_staking token": "1", "cNIGHT": [`c`]),
+  value: (ada: [`l`], "night_staking token": "1", "cNIGHT": [`c`, none if 0]),
   datum: datum,
+  ..if ref_script != none { (reference_script: ref_script) },
 )
 
 #let gate(action) = [`night_staking`: its balance (0), #action]
@@ -38,7 +40,7 @@
   address: [`night_registration`],
   reference: true,
   value: (ada: "any", "night_registration token": "1"),
-  datum: ("Registration": "", "active": [`True`], "pool_id": pool),
+  datum: ("Registration (inline)": "", "active": [`True`], "pool_id": pool),
 )
 
 #let txs = (
@@ -84,9 +86,10 @@
           value: (
             ada: [`l` $>=$ `lock_deposit_lovelace`],
             "night_staking token": "1",
-            "cNIGHT": [`c`],
+            "cNIGHT": [`c`, none if 0],
           ),
           datum: (
+            "DelegationLock (inline)": "",
             "owner": [`VerificationKey(h)` | `Script(h)`, 28 bytes],
             "pool_id": [`p`, 28 bytes],
             "reward_address": [32 bytes],
@@ -94,6 +97,7 @@
             "unbond_at": [`None`],
             "attributes": [any (not checked)],
           ),
+          reference_script: "none",
         ),
         (name: "Change", address: "any wallet", value: (ada: [`F − l − fee`])),
       ),
@@ -127,7 +131,7 @@
       "Update a lock",
       inputs: (
         lock_in(datum: lock_datum + ("unbond_at": [`None`])),
-        (name: "Owner's funds", address: "any wallet", value: (ada: [`F`], "cNIGHT": [`d` $>=$ 0])),
+        (name: "Owner's funds", address: "any wallet", value: (ada: [`F`], "cNIGHT": [`d` $>=$ 0 (0 if `c` = 0)])),
         pool_node([`p'`], name: [Pool's node, if `p'` $!=$ `p`]),
       ),
       outputs: (
@@ -137,9 +141,10 @@
           value: (
             ada: [`l'` $>=$ `lock_deposit_lovelace`],
             "night_staking token": "1",
-            "cNIGHT": [`c + d`],
+            "cNIGHT": [`c + d`, none if 0],
           ),
           datum: (
+            "DelegationLock (inline)": "",
             "owner": [`o`, unchanged],
             "pool_id": [`p'`, 28 bytes],
             "reward_address": [`r'`, 32 bytes],
@@ -147,6 +152,7 @@
             "unbond_at": [`None`],
             "attributes": [`a'` (not checked)],
           ),
+          reference_script: "none",
         ),
         (name: "Change", address: "any wallet", value: (ada: [`l + F − l' − fee`])),
       ),
@@ -180,15 +186,16 @@
     vanilla_transaction(
       "Unbond a lock",
       inputs: (
-        lock_in(datum: lock_datum + ("unbond_at": [`None`])),
+        lock_in(datum: lock_datum + ("unbond_at": [`None`]), ref_script: "none"),
         (name: "Funding", address: "any wallet", value: (ada: [`F`])),
       ),
       outputs: (
         (
           name: "Lock",
           address: lock_address,
-          value: (ada: [`l'` $>=$ `lock_deposit_lovelace`], "night_staking token": "1", "cNIGHT": [`c`]),
+          value: (ada: [`l'` $>=$ `lock_deposit_lovelace`], "night_staking token": "1", "cNIGHT": [`c`, none if 0]),
           datum: (
+            "DelegationLock (inline)": "",
             "owner": [`o`],
             "pool_id": [`p`],
             "reward_address": [`r`],
@@ -196,6 +203,7 @@
             "unbond_at": [`Some(t)`],
             "attributes": [`a`],
           ),
+          reference_script: "none",
         ),
         (name: "Change", address: "any wallet", value: (ada: [`l + F − l' − fee`])),
       ),
@@ -227,7 +235,11 @@
         (name: "Fee", address: "any wallet", value: (ada: "fee")),
       ),
       outputs: (
-        (name: "cNIGHT payout", address: [`ret`, the lock's return address], value: (ada: "min UTxO", "cNIGHT": [$>=$ `c`])),
+        (
+          name: "cNIGHT payout",
+          address: [`ret`, stake part included],
+          value: (ada: "min UTxO", "cNIGHT": [$>=$ `c`, if `c` > 0]),
+        ),
         (name: "ADA", address: "anywhere", value: (ada: [`l` − min UTxO])),
       ),
       mint: ((token_mint): (qty: -1, variables: (:))),

@@ -1,6 +1,7 @@
 // vanilla_transaction and the helpers it calls, copied from
-// utxo-company/audit-lava-smart-contracts, src/templates/report.typ. One change:
-// the valid range reads as POSIX ms, as scripts see it, with the exclusive upper bound.
+// utxo-company/audit-lava-smart-contracts, src/templates/report.typ. Changes:
+// the valid range reads as POSIX ms, as scripts see it, with the exclusive upper bound;
+// and `inputWidth` lets wide input columns stay clear of the transaction box.
 
 #let tx_out_height_estimate(input) = {
   let address = if "address" in input { 1 } else { 0 }
@@ -125,13 +126,14 @@
   validRange: none,
   notes: none,
   donation: none,
+  inputWidth: 18em,
 ) = context {
   let inputHeightEstimate = inputs.fold(0pt, (sum, input) => (
     sum + tx_out_height_estimate(input)
   ))
   let inputHeight = 0em
   let inputs = [
-    #let start = (x: -18em, y: 1em)
+    #let start = (x: -inputWidth, y: 1em)
     #for input in inputs {
       let tx_out = tx_out(input, start, inputHeight)
 
@@ -148,7 +150,7 @@
           } else {
             blue
           }
-          #line(start: (0em, 0em), end: (7.44em, 0em), stroke: lineStroke)
+          #line(start: (0em, 0em), end: (inputWidth - 10.56em, 0em), stroke: lineStroke)
         ]
         place(dx: start.x + 10.26em, dy: start.y + 0.59em)[
           #circle(radius: 0.25em, fill: if hasRedeemer { rgb("#b102a6") } else {
