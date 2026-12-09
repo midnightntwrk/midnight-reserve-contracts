@@ -220,20 +220,31 @@ validator night_registration {
 
           // The node and its pool anchor, spent in any order.
           Deactivate -> {
-            expect Some(node_a) = first
+            expect Some(input_a) = first
 
-            expect Some(node_b) = second
+            expect Some(input_b) = second
 
-            expect [node_output_after, anchor_after, ..rest] = outputs
+            expect [node_after, anchor_after, ..rest] = outputs
 
-            let after = node_output(node_output_after, own_hash)
+            let datum_a = node_datum(input_a)
 
-            let node, anchor <-
+            let datum_b = node_datum(input_b)
+
+            // The node is the active Registration whose pool_id the other input's pool
+            // link names; the other input is its pool anchor.
+            let node_input, node, anchor_input, anchor_node <-
               fn(return) {
-                if crch_key(node_datum(node_a)) == crch_key(after) {
-                  return(node_a, node_b)
+                let a_is_node =
+                  when datum_a is {
+                    Registration { active: True, pool_id, .. } ->
+                      pool_link(datum_b) == pool_id
+                    _ -> False
+                  }
+
+                if a_is_node {
+                  return(input_a, datum_a, input_b, datum_b)
                 } else {
-                  return(node_b, node_a)
+                  return(input_b, datum_b, input_a, datum_a)
                 }
               }
 
@@ -244,9 +255,7 @@ validator night_registration {
               pool_id,
               prev_pool,
               ..
-            } = node_datum(node)
-
-            let anchor_node = node_datum(anchor)
+            } = node
 
             // Rule 9, Nodes.
             expect pool_link(anchor_node) == pool_id
@@ -256,23 +265,30 @@ validator night_registration {
 
             expect and {
                 no_script_output(rest, own_hash),
-                after == Registration {
-                  active: False,
-                  crch,
-                  prev_crch,
-                  pool_id: #"",
-                  prev_pool: #"",
-                  owner: VerificationKey(#""),
-                  crch_signature: #"",
-                  keys: builtin.map_data([]),
-                  signatures: builtin.map_data([]),
-                  reward_address: #"",
-                  fixed_cost: 0,
-                  attributes: builtin.map_data([]),
-                },
+                // The emptied node: its input with the cleared datum, matched as one Data
+                // equality and not sized; its ADA may fall.
+                replaced(
+                  node_after,
+                  node_input,
+                  Registration {
+                    active: False,
+                    crch,
+                    prev_crch,
+                    pool_id: #"",
+                    prev_pool: #"",
+                    owner: VerificationKey(#""),
+                    crch_signature: #"",
+                    keys: builtin.map_data([]),
+                    signatures: builtin.map_data([]),
+                    reward_address: #"",
+                    fixed_cost: 0,
+                    attributes: builtin.map_data([]),
+                  },
+                  fn(_, _) { True },
+                ),
                 anchor_output(
                   anchor_after,
-                  anchor,
+                  anchor_input,
                   with_prev_pool(anchor_node, prev_pool),
                 ),
               }
@@ -473,12 +489,28 @@ fn node_datum(output: Output) -> Node {
   node
 }
 
-/// An anchor's output: its input with the node's link changed and its ADA kept or raised,
-/// matched as one Data equality. The node's size and fields were checked when it was
-/// written, and the links are outside NODE_DATUM_MAX, so neither is checked again (R1,
-/// 12-09). The input holds ADA and the token only (rule 9), so the output's tokens equal
-/// the input's.
+/// An anchor's output: its input with the node's link changed and its ADA kept or raised.
+/// The node's size and fields were checked when it was written, and the links are outside
+/// NODE_DATUM_MAX, so an anchor output is never sized or checked again (R1, 12-09).
 fn anchor_output(output: Output, input: Output, node: Node) -> Bool {
+  replaced(
+    output,
+    input,
+    node,
+    fn(output_lovelace, input_lovelace) { output_lovelace >= input_lovelace },
+  )
+}
+
+/// `output` is a spent node's `input` with its datum replaced by `node`, matched as one Data
+/// equality in which only the value and the datum may differ; the input holds ADA and the
+/// token only (rule 9), so the output's tokens equal the input's. `return` judges the
+/// output's ADA against the input's.
+fn replaced(
+  output: Output,
+  input: Output,
+  node: Node,
+  return: fn(Int, Int) -> Bool,
+) -> Bool {
   expect [Pair(_, output_ada), ..output_tokens] =
     output.value |> to_dict |> to_pairs
 
@@ -492,7 +524,7 @@ fn anchor_output(output: Output, input: Output, node: Node) -> Bool {
   and {
     output == Output { ..input, value: output.value, datum: InlineDatum(node) },
     as_data(output_tokens) == as_data(input_tokens),
-    output_lovelace >= input_lovelace,
+    return(output_lovelace, input_lovelace),
   }
 }
 
