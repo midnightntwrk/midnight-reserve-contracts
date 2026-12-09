@@ -18,7 +18,7 @@ Sources:
 - Outputs keep the order the builder gives them. A note says so when a script depends on output order.
 - Lowercase letters (`c`, `p`, `t`) name values that a diagram relates. A primed letter (`p'`) is the new value.
 - A valid range shows the bounds as the scripts see them: the ledger turns the slots into POSIX ms, with the lower bound inclusive and the upper bound exclusive.
-- Constants in backticks (`lock_deposit_lovelace`, `UNBONDING_DELAY`, `night_registration_hash`, `release_interval_ms`, the init tokens' seed UTxO `reserve_logic_v2_init_one_shot_hash` and `reserve_logic_v2_init_one_shot_index`, the staging params' seed UTxO `reserve_staging_params_one_shot_hash` and `reserve_staging_params_one_shot_index`) come from the network's aiken.toml profile.
+- Constants in backticks (`lock_deposit_lovelace`, `UNBONDING_DELAY`, `night_registration_hash`, `release_interval_ms`, `release_initial_reserve_star`, the staging params' seed UTxO `reserve_staging_params_one_shot_hash` and `reserve_staging_params_one_shot_index`) come from the network's aiken.toml profile.
 - cNIGHT and NIGHT are the asset `cnight_policy`, `cnight_name` of the profile.
 - Change outputs are drawn for completeness. No contract checks them, and the wallet may split or merge them freely.
 - Fees and change come from any wallet input. The diagrams leave out inputs that only carry reference scripts, because no rule reads them; a script can come by reference or in the witness set.
@@ -148,27 +148,23 @@ PR 406 section names used below: Cardano Reserve release transition (rules 1–8
 
 Order on a network:
 
-1. Register reserve_logic_v2's credential and mint the two init tokens (10). The deployer keeps the tokens until Init burns them; the contract checks nothing about where they go.
-2. Stage reserve_logic_v2 (16). For tests on the staging track, mint the staging params (11) and run Init on the staging track (12b), which burns the `"staging"` token.
-3. Before the promote, gather the reserve's NIGHT into one UTxO at reserve_forever with the current reserve_logic's Merge (`lib/logic/script.ak`; Merge never spends the forever NFT's state UTxO). Init spends that UTxO and marks it; it must hold at least `release_initial_reserve_star` of NIGHT.
-4. Promote reserve_logic_v2 (17), then run Init on the main track (12a), which burns the `"main"` token.
+1. Register reserve_logic_v2's stake credential (10).
+2. Stage reserve_logic_v2 (16). For tests on the staging track, mint the staging params (11) and run Init on the staging track (12b).
+3. Before the promote, gather the reserve's NIGHT into one UTxO at reserve_forever with the current reserve_logic's Merge (`lib/logic/script.ak`; Merge never spends the forever NFT's state UTxO). Init merges that UTxO with the forever NFT UTxO into one Reserve UTxO; it must hold at least `release_initial_reserve_star` of NIGHT.
+4. Promote reserve_logic_v2 (17), then run Init on the main track (12a).
 5. Release (13). Pause and unpause (14, 15) work after Init until the freeze (19), which stops them.
 6. Freeze (18, then 19) within 90 days of `release_anchor_posix_ms`.
 
-Every spend of the reserve forever NFT or of the reserve's NIGHT runs `reserve_forever`. `reserve_forever` needs a withdrawal from the `logic` on the two-stage main UTxO (`reserve_logic_v2`) and from `mitigation_logic` when that field is set. reserve_logic_v2 has exactly three purposes: mint (the init tokens of diagram 10, and the Init burn and mark of diagram 12), withdraw (Init, Release, Pause, Unpause), and publish (registration only). It has no spend purpose, and no UTxO sits at its address (user decision, 11-14). Diagram 10 runs reserve_logic_v2 alone; diagram 11 runs reserve_staging_params alone.
+Every spend of the reserve UTxO runs `reserve_forever`. `reserve_forever` needs a withdrawal from the `logic` on the two-stage main UTxO (`reserve_logic_v2`) and from `mitigation_logic` when that field is set. reserve_logic_v2 has exactly two purposes: withdraw (Init, Release, Pause, Unpause) and publish (registration only). It has no spend or mint purpose, and no UTxO sits at its address (user decision, 12-09). Diagram 10 runs reserve_logic_v2 alone; diagram 11 runs reserve_staging_params alone.
 
-The reserve is two UTxOs at the forever address, the forever script with no stake part, where Midnight observes it: the state UTxO, which holds the forever NFT, and the reserve NIGHT UTxO, which holds the NIGHT and its track's mark (user decision, 12-09). reserve_logic_v2 picks both out of the inputs in one pass, by equality with that address, and fails the transaction on any other input of the forever script, whatever its stake part (RV1).
+After Init, the reserve is a single UTxO at the forever address, the forever script with no stake part, where Midnight observes it: it holds the forever NFT, the reserve's NIGHT, and the inline `ReserveRewardState` datum (user decision, 12-09). reserve_logic_v2 matches the forever address by equality in one pass over the inputs and fails the transaction on any other input of the forever script, whatever its stake part (RV1).
 
-### 10. Register reserve_logic_v2's credential and mint the init tokens
+### 10. Register reserve_logic_v2's stake credential
 
-![Register reserve_logic_v2's credential and mint the init tokens](svg/reserve-10-register-credential.svg)
+![Register reserve_logic_v2's stake credential](svg/reserve-10-register-credential.svg)
 
-- User decision, 11-13: the deploy registers the credential and mints two init tokens under reserve_logic_v2's policy, `"main"` and `"staging"`, one each.
-- Mint purpose, redeemer `MintInitTokens` (user decision, 11-17): the mint is exactly +1 `"main"` and +1 `"staging"`, nothing else under the policy, and only in a transaction that spends the seed UTxO (`reserve_logic_v2_init_one_shot_hash`, `reserve_logic_v2_init_one_shot_index`). The mint does not depend on the certificate. The seed UTxO can be spent once, so each token is minted once.
-- Publish purpose: accepts the registration and refuses every other certificate.
-- When the credential is already registered (anyone can register a script credential first with Conway's legacy certificate, which runs no script), the deploy leaves the certificate out and only spends the seed UTxO and mints the tokens.
-- The deploying wallet keeps both tokens, drawn in one UTxO (user decision, 11-14). The contract checks nothing about where they go (user decision, 11-17).
-- The tokens are named `"main"` and `"staging"`, and the seed UTxO constants are `reserve_logic_v2_init_one_shot_hash` and `reserve_logic_v2_init_one_shot_index` (user decision, 11-14).
+- Publish purpose: accepts `RegisterCredential` and refuses every other certificate.
+- Anyone may register the credential once per network before staging reserve_logic_v2 (or with Conway's legacy certificate, which runs no script). There is no mint or spend purpose.
 
 ### 11. Mint the staging-track params
 
@@ -195,15 +191,13 @@ The reserve is two UTxOs at the forever address, the forever script with no stak
 ![Init on the staging track](svg/reserve-12b-init-staging.svg)
 
 - Backwards Compatibility: the migrated state puts the whole reward reserve on the curve, records nothing released, and starts the first interval at `anchor_posix_ms`.
-- User decision, 11-13: the withdrawal redeemer is `Init`. The same Init code runs on both tracks and burns that track's init token: `"main"` on the main track, `"staging"` on the staging track (against reserve_staging_forever's NFT).
+- User decision, 11-13 / 12-09: the withdrawal redeemer is `Init`. The same Init code runs on both tracks and merges the pre-Init forever-NFT UTxO (no NIGHT) and the pre-Init reserve NIGHT UTxO into one single Reserve UTxO at the forever address.
 - Init writes `initial_state()`: `curve_remaining_star` is `release_initial_reserve_star`, compiled in from aiken.toml (PR 406's `initial_reward_reserve`, user decision, 12-09), and the other fields come from aiken.toml too. Init does not read the state input's datum; it writes `initial_state()` whatever was there (user decision, 11-17).
-- Init spends the reserve's NIGHT UTxO at the forever address, which holds ADA and at least `release_initial_reserve_star` of NIGHT (`cnight_name` under the track's NIGHT policy) and nothing else, and marks it (user decision, 12-09): the second output, at the forever address, holds the same NIGHT and the track's mark, `"mark_main"` or `"mark_staging"` under reserve_logic_v2's policy, nothing else, at least the input's ADA, no reference script and no datum (PR 406 rule 5). NIGHT beyond `release_initial_reserve_star` stays in the marked UTxO and is never released.
-- The marked UTxO's NIGHT never falls below `curve_remaining_star`: Init starts it at or above the curve, and each Release takes `Δ` from both. The mark is minted once per track and never burned, so a track has one reserve NIGHT UTxO.
-- Release, Pause and Unpause refuse a state input whose datum is not a `ReserveRewardState`, such as the deploy datum, and any mint or burn under reserve_logic_v2's policy. Init runs once per track because its init token is minted once, against the seed UTxO, and Init burns it.
-- The burn and mark (mint purpose, redeemer `BurnInitMintMark`, user decision, 11-17) pass only when the transaction's reserve_logic_v2 withdrawal carries redeemer `Init`, and Init requires the policy's whole mint to be exactly −1 of the track's init token and +1 of its mark (`"main"` and `"mark_main"` on the main track, `"staging"` and `"mark_staging"` on the staging track). No other transaction can burn an init token or mint a mark, so a staging-track transaction cannot burn `"main"`.
-- Output order (user decision, 11-17): the contract checks that the state output is outputs[0] and the marked NIGHT output outputs[1]; no later output may sit at the forever script.
-- Init spends the wallet UTxO from diagram 10 and burns its track's token. The other token stays in the deployer's change until its own Init burns it; the contract checks nothing about it (user decision, 11-17).
-- The holder of the init tokens (the deployer) submits Init, and the governance of its track authorizes it (user decision, 12-09; it replaces the decision of 11-14 that Init needs none): on the main track the reserve two-stage main state's `auth` (main_gov_auth) and its `mitigation_auth` once set; on the staging track the two-stage staging state's `auth` (staging_gov_auth) and its `mitigation_auth`, read from the staging UTxO among the reference inputs. The init token still makes Init run once per track.
+- Init spends the pre-Init forever-NFT UTxO (ADA and the forever NFT alone) and the reserve NIGHT UTxO (ADA and at least `release_initial_reserve_star` of NIGHT, nothing else) at the forever address, and merges them into `outputs[0]` at the forever address with the forever NFT, the same NIGHT, at least the combined ADA of both inputs, no reference script, and `InlineDatum(initial_state())`. NIGHT beyond `release_initial_reserve_star` stays in the Reserve UTxO and is never released.
+- The Reserve UTxO's NIGHT never falls below `curve_remaining_star`: Init starts it at or above the curve, and each Release takes `Δ` from both. Because Init requires the state input to hold the forever NFT alone (0 NIGHT), Init cannot run again once merged while NIGHT remains, and Freeze permanently disables Init's governance authority.
+- Release, Pause and Unpause refuse a state input whose datum is not a `ReserveRewardState`, such as the deploy datum.
+- Output order (user decision, 11-17): the contract checks that the merged Reserve output is outputs[0]; no later output may sit at the forever script.
+- The governance of the track authorizes Init (user decision, 12-09): on the main track the reserve two-stage main state's `auth` (main_gov_auth) and its `mitigation_auth` once set; on the staging track the two-stage staging state's `auth` (staging_gov_auth) and its `mitigation_auth`, read from the staging UTxO among the reference inputs.
 
 ### 13. Release one interval to the ICS
 
@@ -214,11 +208,11 @@ The reserve is two UTxOs at the forever address, the forever script with no stak
 - Rule 4: `Δ = min(c, ⌈c × release_factor_n / release_factor_d⌉)`.
 - Rule 5: the reserve loses exactly `Δ` NIGHT, and the ICS gains exactly `Δ`.
 - Rule 6: the state moves by `Δ` and one interval; nothing else changes.
-- Rule 7: the reserve inputs, the NFT, the NIGHT and the mark match the compiled hashes: the NIGHT input is the marked UTxO, with ADA, NIGHT and the track's mark and nothing else.
+- Rule 7: the transaction spends the single merged Reserve UTxO (ADA, the forever NFT and the compiled NIGHT, nothing else); no other input sits at the forever script.
 - Rule 8: the reserve's ADA does not fall, and no reserve value reaches the submitter.
-- The transaction spends one NIGHT input, the marked one (user review, user decision 12-09). Its output keeps the mark, and holds the mark alone once a release empties its NIGHT.
-- Output order (user decision, 11-17): the contract checks the first three outputs by position: the ICS output, then the reserve NIGHT output back at reserve_forever, then the state output. Change and any other outputs follow; none of them may sit at the ICS or at reserve_forever.
-- The state output, in every action, the reserve NIGHT output and the ICS output carry no reference script (user decisions, 11-21 and 12-09), and the reserve NIGHT output carries no datum (PR 406 rule 5).
+- Once a release empties the Reserve's NIGHT, the output holds ADA, the forever NFT alone, and the updated `ReserveRewardState`.
+- Output order (user decision, 11-17 / 12-09): the contract checks the first two outputs by position: the ICS output (`outputs[0]`), then the Reserve output (`outputs[1]`) back at reserve_forever. Change and any other outputs follow; none of them may sit at the ICS or at reserve_forever.
+- Neither the Reserve output (in every action) nor the ICS output carries a reference script (user decisions, 11-21 and 12-09).
 
 ### 14. Pause releases
 

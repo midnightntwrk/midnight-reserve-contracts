@@ -30,14 +30,6 @@ pub type ReserveAction {
   Unpause
 }
 
-/// The mint redeemer of reserve_logic_v2.
-pub type InitTokenAction {
-  /// Diagram 10
-  MintInitTokens
-  /// Diagram 12: burns the track's init token and mints its mark
-  BurnInitMintMark
-}
-
 /// Diagram 11: the staging track reads these in place of the compiled hashes.
 @list
 pub type ReserveStagingParams {
