@@ -272,10 +272,9 @@ validator night_registration {
                 },
                 anchor_output(
                   anchor_after,
-                  own_hash,
+                  anchor,
                   with_prev_pool(anchor_node, prev_pool),
                 ),
-                node_ada(anchor_after) >= node_ada(anchor),
               }
 
             // Rule 10, Changes.
@@ -357,10 +356,9 @@ validator night_registration {
                     no_script_output(other_outputs, own_hash),
                     anchor_output(
                       crch_output,
-                      own_hash,
+                      anchor,
                       with_prev_pool(with_prev_crch(anchor_node, crch), pool_id),
                     ),
-                    node_ada(crch_output) >= node_ada(anchor),
                     inserted(anchor_node, anchor_node),
                   }
                 }
@@ -392,16 +390,14 @@ validator night_registration {
                     no_script_output(rest, own_hash),
                     anchor_output(
                       crch_output,
-                      own_hash,
+                      crch_input,
                       with_prev_crch(crch_node, crch),
                     ),
                     anchor_output(
                       pool_output,
-                      own_hash,
+                      pool_input,
                       with_prev_pool(pool_node, pool_id),
                     ),
-                    node_ada(crch_output) >= node_ada(crch_input),
-                    node_ada(pool_output) >= node_ada(pool_input),
                     inserted(crch_node, pool_node),
                   }
                 }
@@ -477,25 +473,27 @@ fn node_datum(output: Output) -> Node {
   node
 }
 
-/// An anchor's output: its input's node with one link changed, matched whole as Data. The
-/// node's size and fields were checked when it was written, and the links are outside
-/// NODE_DATUM_MAX, so neither is checked again (R1, 12-09).
-fn anchor_output(output: Output, own_hash: PolicyId, node: Node) -> Bool {
+/// An anchor's output: its input with the node's link changed and its ADA kept or raised,
+/// matched as one Data equality. The node's size and fields were checked when it was
+/// written, and the links are outside NODE_DATUM_MAX, so neither is checked again (R1,
+/// 12-09). The input holds ADA and the token only (rule 9), so the output's tokens equal
+/// the input's.
+fn anchor_output(output: Output, input: Output, node: Node) -> Bool {
+  expect [Pair(_, output_ada), ..output_tokens] =
+    output.value |> to_dict |> to_pairs
+
+  expect [Pair(_, input_ada), ..input_tokens] =
+    input.value |> to_dict |> to_pairs
+
+  expect [Pair(_, output_lovelace)] = to_pairs(output_ada)
+
+  expect [Pair(_, input_lovelace)] = to_pairs(input_ada)
+
   and {
-    output.address == Address(Script(own_hash), None),
-    output.reference_script == None,
-    is_singleton(output.value, own_hash, ""),
-    output.datum == InlineDatum(node),
+    output == Output { ..input, value: output.value, datum: InlineDatum(node) },
+    as_data(output_tokens) == as_data(input_tokens),
+    output_lovelace >= input_lovelace,
   }
-}
-
-/// A node's ADA, read from its exact value: ADA and the token, nothing else (rule 9).
-fn node_ada(output: Output) -> Int {
-  expect [Pair("", ada_tokens), _] = output.value |> to_dict |> to_pairs
-
-  expect [Pair(_, ada)] = to_pairs(ada_tokens)
-
-  ada
 }
 
 /// The order of the crch list: by length, then by bytes, so `#""` is the smallest key
