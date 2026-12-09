@@ -279,7 +279,7 @@
         (
           name: "Node",
           address: node_address,
-          value: (ada: [`n'` $>=$ `n`], "night_registration token": "1"),
+          value: (ada: [`n'` $>=$ min-UTxO], "night_registration token": "1"),
           datum: registration(
             owner: [`o'`: `o` unless the cold key signs],
             rest: ([`k'`], [`s'`], [`ra'`], [`fc'`], [`at'`]),
@@ -295,7 +295,7 @@
         `reward_address`, `fixed_cost` and `attributes`. Only the cold key
         may change `owner`. Rule 9's checks apply to the new values; the
         contract checks nothing inside `keys`, `signatures` or `attributes`.
-        The node's ADA may rise, never fall (user decision, 11-14). `crch`,
+        The node's ADA may fall to the ledger's min-UTxO (user decision, 12-08). `crch`,
         `crch_signature`, `pool_id`, `active` and both links never change.
         The withdrawal's redeemer is `Update` (user decision, 11-17). The contract
         checks the order by position: the updated node is the first output

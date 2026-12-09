@@ -206,7 +206,6 @@ validator night_registration {
                   fixed_cost,
                   attributes,
                 },
-                node_ada(node_output_after) >= node_ada(node),
               }
 
             // Rule 10, Changes: the owner may not hand the node to a new owner.

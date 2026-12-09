@@ -1669,7 +1669,8 @@ test update_reserved_node() fail {
   )
 }
 
-test update_ada_falls() fail {
+// The ledger keeps the node at min-UTxO (user decision, 12-08).
+test update_ada_falls() {
   spends(update_tx(active, 1_499_999, pool))
 }
 

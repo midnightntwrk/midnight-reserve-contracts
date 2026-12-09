@@ -87,10 +87,10 @@
             "cNIGHT": [`c`],
           ),
           datum: (
-            "owner": [`VerificationKey(h)` | `Script(h)`, \ #box(width: 2.4em) 28 bytes, $!=$ `Script(night_staking)`],
+            "owner": [`VerificationKey(h)` | `Script(h)`, 28 bytes],
             "pool_id": [`p`, 28 bytes],
             "reward_address": [32 bytes],
-            "return_address": [`ret`: payment credential 28 bytes, \ #box(width: 2.4em) $!=$ `Script(night_staking)`; stake part any],
+            "return_address": [`ret`: payment credential 28 bytes; \ #box(width: 2.4em) stake part any],
             "unbond_at": [`None`],
             "attributes": [any (not checked)],
           ),
@@ -155,7 +155,8 @@
       notes: note[
         Rules 2, 3, 5, 6, 7. An Update may re-point the lock, add cNIGHT, and
         change `reward_address` or `attributes`, in any mix. An Update mints
-        nothing, and the cNIGHT never falls. `unbond_at` is `None` on both
+        nothing, and the cNIGHT never falls; a lock without cNIGHT gets none
+        (user decision, 12-08). `unbond_at` is `None` on both
         the input and the output, so an unbonded lock can only be unlocked
         (user decision, 11-13; the MIP will say so). The transaction reads
         the active node of the output's pool `p'` only when `p'` differs

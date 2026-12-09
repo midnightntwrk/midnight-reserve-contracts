@@ -166,7 +166,12 @@ validator night_staking {
               // authorizes too.
               and {
                 check_auth(before.owner, extra_signatories, withdrawals),
-                cnight_after >= cnight_before,
+                // A lock without cNIGHT gets none (user decision, 12-08).
+                if cnight_before == 0 {
+                  cnight_after == 0
+                } else {
+                  cnight_after >= cnight_before
+                },
                 or {
                   after.return_address == before.return_address,
                   check_auth(
@@ -361,11 +366,9 @@ fn lock_output(
       output.reference_script == None,
       ada >= config.lock_deposit_lovelace,
       builtin.length_of_bytearray(owner_hash) == 28,
-      lock.owner != Script(own_hash),
       builtin.length_of_bytearray(lock.pool_id) == 28,
       builtin.length_of_bytearray(lock.reward_address) == 32,
       builtin.length_of_bytearray(return_hash) == 28,
-      lock.return_address.payment_credential != Script(own_hash),
     }
 
   return(lock, ada, cnight)

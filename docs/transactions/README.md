@@ -39,7 +39,8 @@ Sources:
 ![Lock](svg/staking-2-lock.svg)
 
 - Rule 1: the mint is exactly one token with the empty name, quantity 1.
-- Rule 2: the output carries the token and an inline `DelegationLock`, and no reference script, and its address has no stake part. `owner` holds a 28-byte hash and is not `Script(night_staking)`. `pool_id` is 28 bytes and `reward_address` 32. The payment credential of `return_address` holds a 28-byte hash and is not `Script(night_staking)`; its stake part may be anything (MIP 421). `unbond_at` is `None`. The contract does not check `attributes` (user decision, 11-13). The value holds only ADA, the token and cNIGHT, with at least `lock_deposit_lovelace` (2,000,000 lovelace, a floor) of ADA.
+- Rule 2: the output carries the token and an inline `DelegationLock`, and no reference script, and its address has no stake part. `owner` holds a 28-byte hash. `pool_id` is 28 bytes and `reward_address` 32. The payment credential of `return_address` holds a 28-byte hash; its stake part may be anything (MIP 421). `unbond_at` is `None`. The contract does not check `attributes` (user decision, 11-13). The value holds only ADA, the token and cNIGHT, with at least `lock_deposit_lovelace` (2,000,000 lovelace, a floor) of ADA.
+- `owner` and the payment credential of `return_address` may be `Script(night_staking)` (user decision, 12-08: up to the user). Every night_staking transaction withdraws from that script, so such a credential authorizes every transaction: anyone may then act as that owner or return address.
 - Rule 2, Output (user decision, 11-14; MIP 421): a reference input at night_registration's address holds only ADA and the set's token, and an active Registration whose `pool_id` is the lock's (exact value: user decision, 11-17). night_staking compiles in `night_registration_hash`, so night_registration is built first.
 - Rule 5: the output datum's `owner` authorizes the transaction.
 - Rule 6: the mint needs the withdrawal from `Script(night_staking)`.
@@ -49,7 +50,7 @@ Sources:
 
 ![Update a lock](svg/staking-3-update.svg)
 
-- Rule 3, Update (user decision, 11-13; the MIP will say so): `unbond_at` is `None` on both the input and the output. The output meets rule 2. `owner` does not change, and the cNIGHT does not fall.
+- Rule 3, Update (user decision, 11-13; the MIP will say so): `unbond_at` is `None` on both the input and the output. The output meets rule 2. `owner` does not change, and the cNIGHT does not fall. A lock without cNIGHT gets none (user decision, 12-08).
 - Rule 3, return address (MIP 421): `return_address` changes only if the payment credential of the input's `return_address` authorizes the transaction, a key by its signature and a script by a withdrawal from it; the new return address authorizes nothing.
 - Rule 3, Output: the transaction reads the active node of the output's pool only when the Update changes `pool_id`. Unbond and Unlock read no node, so a lock behind a pool that deactivates can still leave.
 - Rule 5: the input datum's `owner` authorizes the transaction, or the payment credential of the input's `return_address` alone authorizes an Update that changes only `return_address`: `owner`, `pool_id`, `reward_address`, `attributes` and the cNIGHT stay as they are, and the ADA keeps at least `lock_deposit_lovelace`.
@@ -129,7 +130,7 @@ The crch anchor is the node after the new one in the crch list; the pool anchor 
 ![Update a registration](svg/registration-8-update.svg)
 
 - Rule 9: the changed fields meet rule 9; the contract checks nothing inside `keys`, `signatures` or `attributes`.
-- Rule 10: the owner or the cold key may change `keys`, `signatures`, `reward_address`, `fixed_cost` and `attributes`. Only the cold key may change `owner`. `crch`, `crch_signature` and `pool_id` never change. The transaction changes one node, whose ADA may rise, never fall (user decision, 11-14).
+- Rule 10: the owner or the cold key may change `keys`, `signatures`, `reward_address`, `fixed_cost` and `attributes`. Only the cold key may change `owner`. `crch`, `crch_signature` and `pool_id` never change. The transaction changes one node, whose ADA may fall as far as the ledger's min-UTxO; the contract checks no ADA amount (user decision, 12-08).
 - The updated node is the transaction's first output (user decision, 11-14), as in Create and Deactivate. Change and any other outputs follow.
 
 ### 9. Deactivate a registration
