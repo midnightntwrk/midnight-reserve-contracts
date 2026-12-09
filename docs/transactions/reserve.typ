@@ -202,7 +202,8 @@
   value: (ada: "min UTxO", "reserve_logic_v2 \"main\"": "1", "reserve_logic_v2 \"staging\"": staging),
 )
 
-/// The reserve's NIGHT UTxO that Init reads (user decision, 11-14); not spent.
+/// The reserve's NIGHT UTxO that Init reads; not spent. Its NIGHT `R` becomes the curve (user
+/// decision, 12-09).
 #let night_ref(forever, night) = (
   name: "Reserve NIGHT",
   address: raw(forever),
@@ -211,7 +212,7 @@
 )
 
 #let init_out = state(
-  c: [`release_initial_reserve_star`],
+  c: [`R`, the NIGHT of the reference input],
   q: [0],
   s: [`release_anchor_posix_ms`],
   paused: [`False`],
@@ -219,13 +220,13 @@
 
 #let init_checks = [
   Init checks: the transaction burns exactly one init token of its track; the
-  state output datum equals `initial_state()`, a constant that
-  reserve_logic_v2 builds from aiken.toml; no NIGHT input at the forever
+  state output datum equals `initial_state(R)`; no NIGHT input at the forever
   address and no other output there; and a reference input at the forever
-  address holds exactly `R` = `release_initial_reserve_star` NIGHT, PR 406's
-  `initial_reward_reserve` (user decision, 11-14). The NIGHT UTxO stays
+  address holds ADA and NIGHT and nothing else. Its NIGHT `R` is PR 406's
+  `initial_reward_reserve`, and the state starts with `curve_remaining_star`
+  equal to it (user decision, 12-09). The NIGHT UTxO stays
   separate from the state UTxO, as in diagram 13. Init does not read the
-  state input's datum: it writes `initial_state()` whatever was there (user
+  state input's datum: it writes `initial_state(R)` whatever was there (user
   decision, 11-17). Init runs once per track because its init token is
   minted once, against the seed UTxO, and Init burns it. Release, Pause and
   Unpause refuse a state input whose datum is not a `ReserveRewardState`,

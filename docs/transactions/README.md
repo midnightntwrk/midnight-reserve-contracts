@@ -18,7 +18,7 @@ Sources:
 - Outputs keep the order the builder gives them. A note says so when a script depends on output order.
 - Lowercase letters (`c`, `p`, `t`) name values that a diagram relates. A primed letter (`p'`) is the new value.
 - A valid range shows the bounds as the scripts see them: the ledger turns the slots into POSIX ms, with the lower bound inclusive and the upper bound exclusive.
-- Constants in backticks (`lock_deposit_lovelace`, `UNBONDING_DELAY`, `night_registration_hash`, `release_interval_ms`, `release_initial_reserve_star`, the init tokens' seed UTxO `reserve_logic_v2_init_one_shot_hash` and `reserve_logic_v2_init_one_shot_index`, the staging params' seed UTxO `reserve_staging_params_one_shot_hash` and `reserve_staging_params_one_shot_index`) come from the network's aiken.toml profile.
+- Constants in backticks (`lock_deposit_lovelace`, `UNBONDING_DELAY`, `night_registration_hash`, `release_interval_ms`, the init tokens' seed UTxO `reserve_logic_v2_init_one_shot_hash` and `reserve_logic_v2_init_one_shot_index`, the staging params' seed UTxO `reserve_staging_params_one_shot_hash` and `reserve_staging_params_one_shot_index`) come from the network's aiken.toml profile.
 - cNIGHT and NIGHT are the asset `cnight_policy`, `cnight_name` of the profile.
 - Change outputs are drawn for completeness. No contract checks them, and the wallet may split or merge them freely.
 - Fees and change come from any wallet input. The diagrams leave out inputs that only carry reference scripts, because no rule reads them; a script can come by reference or in the witness set.
@@ -150,7 +150,7 @@ Order on a network:
 
 1. Register reserve_logic_v2's credential and mint the two init tokens (10). The deployer keeps the tokens until Init burns them; the contract checks nothing about where they go.
 2. Stage reserve_logic_v2 (16). For tests on the staging track, mint the staging params (11) and run Init on the staging track (12b), which burns the `"staging"` token.
-3. Before the promote, gather the reserve's NIGHT into one UTxO at reserve_forever with the current reserve_logic's Merge (`lib/logic/script.ak`; Merge never spends the forever NFT's state UTxO). Init reads that UTxO and checks that it holds exactly `release_initial_reserve_star` NIGHT.
+3. Before the promote, gather the reserve's NIGHT into one UTxO at reserve_forever with the current reserve_logic's Merge (`lib/logic/script.ak`; Merge never spends the forever NFT's state UTxO). Init reads that UTxO and starts the curve at the NIGHT it holds.
 4. Promote reserve_logic_v2 (17), then run Init on the main track (12a), which burns the `"main"` token.
 5. Release (13). Pause and unpause (14, 15) work after Init until the freeze (19), which stops them.
 6. Freeze (18, then 19) within 90 days of `release_anchor_posix_ms`.
@@ -194,8 +194,8 @@ Every spend of the reserve forever NFT or of the reserve's NIGHT runs `reserve_f
 
 - Backwards Compatibility: the migrated state puts the whole reward reserve on the curve, records nothing released, and starts the first interval at `anchor_posix_ms`.
 - User decision, 11-13: the withdrawal redeemer is `Init`. The same Init code runs on both tracks and burns that track's init token: `"main"` on the main track, `"staging"` on the staging track (against reserve_staging_forever's NFT).
-- Init: the transaction burns exactly one init token of its track; the state output datum equals `initial_state()`, a constant built from aiken.toml; no NIGHT input and no other output at the forever address. Init does not read the state input's datum; it writes `initial_state()` whatever was there (user decision, 11-17).
-- Init reads the reserve's NIGHT UTxO as a reference input, not spent, and checks that it sits at the forever address and holds exactly `release_initial_reserve_star` NIGHT, PR 406's `initial_reward_reserve` (user decision, 11-14).
+- Init: the transaction burns exactly one init token of its track; the state output datum equals `initial_state(R)`, with `R` the NIGHT of the reference input below and the other fields from aiken.toml; no NIGHT input and no other output at the forever address. Init does not read the state input's datum; it writes `initial_state(R)` whatever was there (user decision, 11-17).
+- Init reads the reserve's NIGHT UTxO as a reference input, not spent: the first reference input at the forever address that holds ADA and the NIGHT policy, which must hold exactly ADA and one asset, `cnight_name`. Its NIGHT `R` is PR 406's `initial_reward_reserve`; no amount is compiled in (user decision, 12-09). Governance, which holds the init token, picks that UTxO.
 - Release, Pause and Unpause refuse a state input whose datum is not a `ReserveRewardState`, such as the deploy datum, and any mint or burn under reserve_logic_v2's policy. Init runs once per track because its init token is minted once, against the seed UTxO, and Init burns it.
 - The burn (mint purpose, redeemer `BurnInitToken`, user decision, 11-17) passes only when the transaction's reserve_logic_v2 withdrawal carries redeemer `Init` and the policy's whole mint is exactly −1 of that track's token (`"main"` on the main track, `"staging"` on the staging track). No other transaction can burn an init token, so a staging-track transaction cannot burn `"main"`.
 - Output order (user decision, 11-17): the contract checks that the state output is outputs[0]; no later output may sit at the forever address.

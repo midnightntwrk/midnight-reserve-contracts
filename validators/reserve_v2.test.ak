@@ -60,7 +60,9 @@ const interval_ms = config.release_interval_ms
 
 const window = config.release_max_validity_window_ms
 
-const c0 = config.release_initial_reserve_star
+/// The reserve's NIGHT in these tests, PR 406's provisional initial reward reserve. Init
+/// reads it from the NIGHT reference input (user decision, 12-09).
+const c0 = 6_000_000_000_873_988
 
 /// min(c0, ceil(c0 × release_factor_n / release_factor_d)), computed off-chain.
 const d0 = 345_205_479_507
@@ -508,7 +510,10 @@ fn init_main_tx() -> Transaction {
       input(1, state(reserve, deploy_datum)),
       input(2, wallet(from_lovelace(2_000_000) |> add(logic_hash, "main", 1))),
     ],
-    outputs: [state(reserve, initial_state()), wallet(from_lovelace(2_000_000))],
+    outputs: [
+      state(reserve, initial_state(c0)),
+      wallet(from_lovelace(2_000_000)),
+    ],
     reference_inputs: [
       two_stage_main(logic_hash),
       night_ref(reserve, night, c0),
@@ -535,7 +540,7 @@ fn init_staging_tx() -> Transaction {
       ),
     ],
     outputs: [
-      state(staging_reserve, initial_state()),
+      state(staging_reserve, initial_state(c0)),
       wallet(from_lovelace(2_000_000) |> add(logic_hash, "main", 1)),
     ],
     reference_inputs: [
@@ -575,7 +580,7 @@ test d12a_init_state_not_first() fail {
       ..init_main_tx(),
       outputs: [
         wallet(from_lovelace(2_000_000)),
-        state(reserve, initial_state()),
+        state(reserve, initial_state(c0)),
       ],
     },
     Init,
@@ -629,7 +634,7 @@ fn init_main_from(state_in: Output) -> Bool {
 }
 
 test d12_init_ignores_initialized_state_ok() {
-  init_main_from(state(reserve, initial_state()))
+  init_main_from(state(reserve, initial_state(c0)))
 }
 
 test d12_init_ignores_released_state_ok() {
@@ -682,7 +687,26 @@ test d12_init_without_burn() fail {
   withdraw(Transaction { ..init_main_tx(), mint: assets.zero }, Init)
 }
 
-test d12_init_wrong_initial_reward_reserve() fail {
+/// Init writes the NIGHT of the reference input, whatever the amount.
+test d12_init_writes_the_night_it_reads_ok() {
+  withdraw(
+    Transaction {
+      ..init_main_tx(),
+      outputs: [
+        state(reserve, initial_state(c0 - 1)),
+        wallet(from_lovelace(2_000_000)),
+      ],
+      reference_inputs: [
+        two_stage_main(logic_hash),
+        night_ref(reserve, night, c0 - 1),
+      ],
+    },
+    Init,
+  )
+}
+
+/// The state output's curve_remaining_star is not the NIGHT of the reference input.
+test d12_init_writes_another_amount() fail {
   withdraw(
     Transaction {
       ..init_main_tx(),
@@ -752,8 +776,9 @@ test d12_init_state_output_foreign_token() fail {
       ..init_main_tx(),
       outputs: [
         Output {
-          ..state(reserve, initial_state()),
-          value: state(reserve, initial_state()).value |> add(other_hash, "", 1),
+          ..state(reserve, initial_state(c0)),
+          value: state(reserve, initial_state(c0)).value
+            |> add(other_hash, "", 1),
         },
         wallet(from_lovelace(2_000_000) |> add(logic_hash, "staging", 1)),
       ],
@@ -769,7 +794,7 @@ test d12_init_state_output_reference_script() fail {
       ..init_main_tx(),
       outputs: [
         Output {
-          ..state(reserve, initial_state()),
+          ..state(reserve, initial_state(c0)),
           reference_script: Some(other_hash),
         },
         wallet(from_lovelace(2_000_000) |> add(logic_hash, "staging", 1)),
@@ -787,10 +812,10 @@ test d12_init_state_output_to_wallet() fail {
       ..init_main_tx(),
       outputs: [
         Output {
-          ..state(reserve, initial_state()),
+          ..state(reserve, initial_state(c0)),
           value: from_lovelace(2_000_000),
         },
-        Output { ..state(reserve, initial_state()), address: at(other_hash) },
+        Output { ..state(reserve, initial_state(c0)), address: at(other_hash) },
       ],
     },
     Init,
@@ -835,7 +860,7 @@ test d12_init_wrong_state() fail {
     Transaction {
       ..init_main_tx(),
       outputs: [
-        state(reserve, ReserveRewardState { ..initial_state(), paused: True }),
+        state(reserve, ReserveRewardState { ..initial_state(c0), paused: True }),
       ],
     },
     Init,
@@ -851,7 +876,7 @@ test d12_init_takes_night() fail {
         input(3, night_utxo(reserve, night, c0)),
       ],
       outputs: [
-        state(reserve, initial_state()),
+        state(reserve, initial_state(c0)),
         wallet(from_lovelace(5_000_000) |> add(night, config.cnight_name, c0)),
       ],
     },
@@ -863,7 +888,10 @@ test d12_init_extra_forever_output() fail {
   withdraw(
     Transaction {
       ..init_main_tx(),
-      outputs: [state(reserve, initial_state()), night_utxo(reserve, night, 0)],
+      outputs: [
+        state(reserve, initial_state(c0)),
+        night_utxo(reserve, night, 0),
+      ],
     },
     Init,
   )

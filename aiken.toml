@@ -17,7 +17,6 @@ source = "github"
 
 [config.default]
 # Reserve release (PR 406), tests: the first interval starts at time 0.
-release_initial_reserve_star = 6000000000873988
 release_factor_n = 57534246576
 release_factor_d = 1000000000000000
 release_interval_ms = 21600000
@@ -304,7 +303,6 @@ encoding = "hex"
 
 [config.preview]
 # Reserve release (PR 406): placeholders until ratified; the 2100-01-01 anchor releases nothing.
-release_initial_reserve_star = 6000000000873988
 release_factor_n = 57534246576
 release_factor_d = 1000000000000000
 release_interval_ms = 21600000
@@ -590,7 +588,6 @@ encoding = "hex"
 
 [config.qanet]
 # Reserve release (PR 406): placeholders until ratified; the 2100-01-01 anchor releases nothing.
-release_initial_reserve_star = 6000000000873988
 release_factor_n = 57534246576
 release_factor_d = 1000000000000000
 release_interval_ms = 21600000
@@ -876,7 +873,6 @@ encoding = "hex"
 
 [config.govnet]
 # Reserve release (PR 406): placeholders until ratified; the 2100-01-01 anchor releases nothing.
-release_initial_reserve_star = 6000000000873988
 release_factor_n = 57534246576
 release_factor_d = 1000000000000000
 release_interval_ms = 21600000
@@ -1162,7 +1158,6 @@ encoding = "hex"
 
 [config.devnet]
 # Reserve release (PR 406): placeholders until ratified; the 2100-01-01 anchor releases nothing.
-release_initial_reserve_star = 6000000000873988
 release_factor_n = 57534246576
 release_factor_d = 1000000000000000
 release_interval_ms = 21600000
@@ -1448,7 +1443,6 @@ encoding = "hex"
 
 [config.preprod]
 # Reserve release (PR 406): placeholders until ratified; the 2100-01-01 anchor releases nothing.
-release_initial_reserve_star = 6000000000873988
 release_factor_n = 57534246576
 release_factor_d = 1000000000000000
 release_interval_ms = 21600000
@@ -1735,8 +1729,6 @@ encoding = "hex"
 
 [config.mainnet]
 # Reserve release (PR 406): placeholders until ratified; the 2100-01-01 anchor releases nothing.
-# release_initial_reserve_star is PR 406's provisional initial_reward_reserve (Reserve NIGHT, 2026-10-26).
-release_initial_reserve_star = 6000000000873988
 release_factor_n = 57534246576
 release_factor_d = 1000000000000000
 release_interval_ms = 21600000
@@ -2023,7 +2015,6 @@ encoding = "hex"
 
 [config.local]
 # Reserve release (PR 406), local devnet: one-minute intervals from time 0.
-release_initial_reserve_star = 6000000000873988
 release_factor_n = 159817352
 release_factor_d = 1000000000000000
 release_interval_ms = 60000
