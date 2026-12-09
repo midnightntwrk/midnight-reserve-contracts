@@ -243,10 +243,11 @@
   UTxO's NIGHT never falls below `curve_remaining_star`, since each Release
   takes `Δ` from both, and NIGHT beyond the compiled amount is never released.
   An input of the forever script under any other address fails the
-  transaction. Init does not read the state input's datum: it writes
-  `initial_state()` whatever was there (user decision, 11-17). Once Init
-  merges the NIGHT into the forever-NFT UTxO, Init cannot run again while
-  NIGHT remains, and Freeze disables governance permanently. Release, Pause
+  transaction. Init burns the track's one-shot init token (`"main"` on the
+  main track, `"staging"` on the staging track) with mint redeemer
+  `BurnInitToken`, so Init can run at most once on each track in any
+  environment. Init does not read the state input's datum: it writes
+  `initial_state()` whatever was there (user decision, 11-17). Release, Pause
   and Unpause refuse a state input whose datum is not a `ReserveRewardState`,
   such as the deploy datum. The governance of the track authorizes Init, as it
   does a Pause (user decision, 12-09): main_gov_auth with its
@@ -258,18 +259,49 @@
   (
     "10-register-credential",
     vanilla_transaction(
-      "Register reserve_logic_v2's stake credential",
-      inputs: ((name: "Funding", address: "any wallet", value: (ada: [`keyDeposit` + fee])),),
-      outputs: (change,),
+      "Register reserve_logic_v2's credential and mint the init tokens",
+      inputs: (
+        (
+          name: "Seed UTxO",
+          address: "any wallet (one-shot ref)",
+          value: (ada: [`keyDeposit` + min UTxO + fee]),
+        ),
+      ),
+      outputs: (
+        (
+          name: "Init tokens",
+          address: "deploying wallet",
+          value: (ada: "min UTxO", "reserve_logic_v2 \"main\"": "1", "reserve_logic_v2 \"staging\"": "1"),
+        ),
+        change,
+      ),
+      mint: (
+        "reserve_logic_v2 \"main\" (MintInitTokens)": (qty: 1, variables: (:)),
+        "reserve_logic_v2 \"staging\" (MintInitTokens)": (qty: 1, variables: (:)),
+      ),
       certificates: ([`RegisterCredential(` \ `  Script(reserve_logic_v2),` \ `  keyDeposit)`, redeemer unread],),
+      signatures: ([the seed UTxO's key],),
       notes: note[
-        Anyone may register reserve_logic_v2's stake credential once per
-        network, before reserve_logic_v2 is staged. The publish purpose accepts
-        only `RegisterCredential` and refuses every other certificate; there is
-        no mint or spend purpose. \
-        Already registered: anyone can register a script credential with
-        Conway's legacy certificate, which states no deposit and runs no
-        script; the ledger then refuses a second registration.
+        Anyone holding the seed UTxO may submit this transaction, once per
+        network, before reserve_logic_v2 is staged. The seed UTxO is
+        `reserve_logic_v2_init_one_shot_hash` \#
+        `reserve_logic_v2_init_one_shot_index` (aiken.toml), the repo's
+        one-shot pattern (user decision, 11-13). The mint purpose, with
+        redeemer `MintInitTokens` (user decision, 11-17), accepts
+        exactly +1 `"main"` and +1 `"staging"`, nothing else under the
+        policy, and only when the transaction spends the seed UTxO; the mint
+        does not depend on the certificate. Spending the seed UTxO is possible
+        once, so each token is minted once. The publish purpose accepts the
+        registration and refuses every other certificate; there is no spend
+        purpose. Init burns `"main"` on the main track (diagram 12a) and
+        `"staging"` on the staging track (diagram 12b). The deploying wallet
+        keeps both tokens, drawn in one UTxO (user decision, 11-14); the
+        contract checks nothing about where they go (user decision, 11-17). \
+        Already registered: anyone can register a script credential first
+        with Conway's legacy certificate, which states no deposit and runs no
+        script, and the ledger then refuses a second registration. In that
+        case the deploy leaves the certificate out and only spends the seed
+        UTxO and mints the two tokens; nothing else changes.
       ],
     ),
   ),
@@ -369,7 +401,11 @@
       inputs: (
         state_only_in(("any datum, unread": [deploy datum \ #h(2.4em) `Constr 0 [0, 0]`])),
         night_in("reserve_forever", "NIGHT"),
-        funding,
+        (
+          name: "Init token",
+          address: "any wallet",
+          value: (ada: "fee", "reserve_logic_v2 \"main\"": "1"),
+        ),
         main_ref,
         ..gov_refs("main_gov_threshold"),
       ),
@@ -377,7 +413,7 @@
         reserve_out(init_out, ada: [$>=$ `f + a`], qty: [`n`]),
         gov_change,
       ),
-      mint: gov_mint,
+      mint: gov_mint + ("reserve_logic_v2 \"main\" (BurnInitToken)": (qty: -1, variables: (:))),
       withdraws: (
         [`reserve_logic_v2`: 0, `Init`],
         mitigation,
@@ -408,7 +444,11 @@
       inputs: (
         state_only_in(("any datum, unread": [deploy datum \ #h(2.4em) `Constr 0 [0, 0]`]), forever: "reserve_staging_forever"),
         night_in("reserve_staging_forever", "test NIGHT"),
-        funding,
+        (
+          name: "Init token",
+          address: "any wallet",
+          value: (ada: "fee", "reserve_logic_v2 \"staging\"": "1"),
+        ),
         upgrade_state("Two-stage main", "main", reference: true, ("UpgradeState (inline)": "", "logic": [`reserve_logic`, not v2])),
         upgrade_state(
           "Two-stage staging",
@@ -436,7 +476,7 @@
         reserve_out(init_out, forever: "reserve_staging_forever", night: "test NIGHT", ada: [$>=$ `f + a`], qty: [`n`]),
         gov_change,
       ),
-      mint: gov_mint,
+      mint: gov_mint + ("reserve_logic_v2 \"staging\" (BurnInitToken)": (qty: -1, variables: (:))),
       withdraws: (
         [`reserve_logic_v2`: 0, `Init`],
         [`sml`: 0, if `sml` $!=$ `#""`],

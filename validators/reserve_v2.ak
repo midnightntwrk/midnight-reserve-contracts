@@ -13,6 +13,12 @@ validator reserve_logic_v2 {
   else(ctx: ScriptContext) {
     let ScriptContext { transaction, redeemer, info } = ctx
 
+    let init_one_shot_ref =
+      OutputReference(
+        config.reserve_logic_v2_init_one_shot_hash,
+        config.reserve_logic_v2_init_one_shot_index,
+      )
+
     reserve_release(
       transaction,
       redeemer,
@@ -21,6 +27,7 @@ validator reserve_logic_v2 {
       config.reserve_forever_hash,
       config.ics_forever_hash,
       config.reserve_staging_params_hash,
+      init_one_shot_ref,
     )
   }
 }

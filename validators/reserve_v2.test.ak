@@ -12,13 +12,13 @@ use cardano/script_context.{
 }
 use cardano/transaction.{
   Datum, DatumHash, InlineDatum, Input, NoDatum, Output, OutputReference,
-  Transaction, placeholder,
+  Transaction, Withdraw, placeholder,
 }
 use config
 use logic/reserve.{initial_state}
 use logic/types_v2.{
-  Init, Pause, Release, ReserveAction, ReserveRewardState, ReserveStagingParams,
-  Unpause,
+  BurnInitToken, Init, InitTokenAction, MintInitTokens, Pause, Release,
+  ReserveAction, ReserveRewardState, ReserveStagingParams, Unpause,
 }
 use reserve_v2
 use upgradable/types.{UpgradeState}
@@ -206,9 +206,31 @@ fn withdraw(tx: Transaction, action: ReserveAction) -> Bool {
   )
 }
 
+fn mint_init(tx: Transaction, action: InitTokenAction) -> Bool {
+  reserve_v2.reserve_logic_v2.else(
+    ScriptContext(tx, action, Minting(logic_hash)),
+  )
+}
+
 // -----------------------------------------------------------------------------
-// Diagram 10: register the credential (no spend, no mint)
+// Diagram 10: register the credential and mint the one-shot init tokens
 // -----------------------------------------------------------------------------
+
+fn mint_init_tx() -> Transaction {
+  Transaction {
+    ..placeholder,
+    inputs: [
+      Input(
+        OutputReference(
+          config.reserve_logic_v2_init_one_shot_hash,
+          config.reserve_logic_v2_init_one_shot_index,
+        ),
+        wallet(from_lovelace(10_000_000)),
+      ),
+    ],
+    mint: from_asset(logic_hash, "main", 1) |> add(logic_hash, "staging", 1),
+  }
+}
 
 test d10_publish_registration_ok() {
   reserve_v2.reserve_logic_v2.else(
@@ -249,9 +271,95 @@ test d10_no_spend_purpose() fail {
   )
 }
 
-test d10_no_mint_purpose() fail {
-  reserve_v2.reserve_logic_v2.else(
-    ScriptContext(placeholder, Void, Minting(logic_hash)),
+test d10_mint_init_tokens_ok() {
+  mint_init(mint_init_tx(), MintInitTokens)
+}
+
+test d10_mint_init_tokens_without_seed() fail {
+  mint_init(
+    Transaction {
+      ..mint_init_tx(),
+      inputs: [input(1, wallet(from_lovelace(10_000_000)))],
+    },
+    MintInitTokens,
+  )
+}
+
+test d10_mint_init_tokens_only_main() fail {
+  mint_init(
+    Transaction { ..mint_init_tx(), mint: from_asset(logic_hash, "main", 1) },
+    MintInitTokens,
+  )
+}
+
+test d10_mint_init_tokens_only_staging() fail {
+  mint_init(
+    Transaction { ..mint_init_tx(), mint: from_asset(logic_hash, "staging", 1) },
+    MintInitTokens,
+  )
+}
+
+test d10_mint_init_tokens_two_main() fail {
+  mint_init(
+    Transaction {
+      ..mint_init_tx(),
+      mint: from_asset(logic_hash, "main", 2) |> add(logic_hash, "staging", 1),
+    },
+    MintInitTokens,
+  )
+}
+
+test d10_mint_init_tokens_extra_name() fail {
+  mint_init(
+    Transaction {
+      ..mint_init_tx(),
+      mint: mint_init_tx().mint |> add(logic_hash, "extra", 1),
+    },
+    MintInitTokens,
+  )
+}
+
+test d10_burn_init_token_ok() {
+  mint_init(
+    Transaction {
+      ..init_main_tx(),
+      redeemers: [Pair(Withdraw(Script(logic_hash)), as_data(Init))],
+    },
+    BurnInitToken,
+  )
+}
+
+test d10_burn_init_token_without_withdraw() fail {
+  mint_init(init_main_tx(), BurnInitToken)
+}
+
+test d10_burn_init_token_during_release() fail {
+  mint_init(
+    Transaction {
+      ..init_main_tx(),
+      redeemers: [Pair(Withdraw(Script(logic_hash)), as_data(Release))],
+    },
+    BurnInitToken,
+  )
+}
+
+test d10_burn_init_token_during_pause() fail {
+  mint_init(
+    Transaction {
+      ..init_main_tx(),
+      redeemers: [Pair(Withdraw(Script(logic_hash)), as_data(Pause))],
+    },
+    BurnInitToken,
+  )
+}
+
+test d10_burn_init_token_during_unpause() fail {
+  mint_init(
+    Transaction {
+      ..init_main_tx(),
+      redeemers: [Pair(Withdraw(Script(logic_hash)), as_data(Unpause))],
+    },
+    BurnInitToken,
   )
 }
 
@@ -477,6 +585,7 @@ fn init_main_tx() -> Transaction {
       input(2, night_only(reserve, night, c0)),
     ],
     outputs: [reserve_utxo(reserve, night, c0, initial_state())],
+    mint: from_asset(logic_hash, "main", -1),
     reference_inputs: [two_stage_main(logic_hash)],
     withdrawals: [Pair(Script(auth_hash), 0)],
   }
@@ -490,6 +599,7 @@ fn init_staging_tx() -> Transaction {
       input(2, night_only(staging_reserve, test_night, c0)),
     ],
     outputs: [reserve_utxo(staging_reserve, test_night, c0, initial_state())],
+    mint: from_asset(logic_hash, "staging", -1),
     reference_inputs: [
       two_stage_main(old_logic),
       two_stage_staging(logic_hash, ""),
@@ -549,6 +659,51 @@ test d12a_init_state_not_first() fail {
 
 test d12b_init_staging_ok() {
   withdraw(init_staging_tx(), Init)
+}
+
+test d12a_init_main_without_burn() fail {
+  withdraw(Transaction { ..init_main_tx(), mint: from_lovelace(0) }, Init)
+}
+
+test d12a_init_main_burns_staging_token() fail {
+  withdraw(
+    Transaction {
+      ..init_main_tx(),
+      mint: from_asset(logic_hash, "staging", -1),
+    },
+    Init,
+  )
+}
+
+test d12a_init_main_burns_both_tokens() fail {
+  withdraw(
+    Transaction {
+      ..init_main_tx(),
+      mint: from_asset(logic_hash, "main", -1) |> add(logic_hash, "staging", -1),
+    },
+    Init,
+  )
+}
+
+test d12a_init_main_mints_instead_of_burn() fail {
+  withdraw(
+    Transaction { ..init_main_tx(), mint: from_asset(logic_hash, "main", 1) },
+    Init,
+  )
+}
+
+test d12b_init_staging_without_burn() fail {
+  withdraw(Transaction { ..init_staging_tx(), mint: from_lovelace(0) }, Init)
+}
+
+test d12b_init_staging_burns_main_token() fail {
+  withdraw(
+    Transaction {
+      ..init_staging_tx(),
+      mint: from_asset(logic_hash, "main", -1),
+    },
+    Init,
+  )
 }
 
 /// Forever script hash sorts below NIGHT's policy: forever NFT comes first in
