@@ -2,11 +2,12 @@
 // `just tx-diagrams` renders one SVG per entry of `txs` into svg/.
 #import "tx.typ": *
 
-#set page(width: 80em, height: auto, margin: 1.5em, fill: white)
+#set page(width: 88em, height: auto, margin: 1.5em, fill: white)
 #set text(size: 10pt)
+#let note = note.with(width: 82em)
+#let vanilla_transaction = vanilla_transaction.with(inputWidth: 23em)
 
 #let node_address = [`night_registration`, no stake part]
-#let node_in = [`night_registration`]
 #let node_value = (ada: [`n`], "night_registration token": "1")
 #let token_mint = "night_registration token (Void)"
 /// The withdrawal from night_registration that checks the transaction (user decision, 11-17).
@@ -19,7 +20,7 @@
   owner: [`o`],
   rest: ([`k`], [`s`], [`ra`], [`fc`], [`at`]),
 ) = (
-  "Registration": "",
+  "Registration (inline)": "",
   "active": [`True`],
   "crch": [`cr`],
   "prev_crch": [`pc`],
@@ -40,7 +41,7 @@
   address: node_address,
   value: node_value,
   datum: (
-    "Registration": "",
+    "Registration (inline)": "",
     "active": [`True`],
     "crch": [`cr`, any length, not `#""`],
     "prev_crch": [`pc`, the crch anchor's old `prev_crch`],
@@ -54,6 +55,7 @@
     "fixed_cost": [0 to $2^128 - 1$],
     "attributes": [any (not checked)],
   ),
+  reference_script: "none",
 )
 
 #let create_tx(title, action, anchors, anchor_outs, notes) = vanilla_transaction(
@@ -136,7 +138,7 @@
       inputs: (
         (
           name: "Initialization UTxO",
-          address: "any wallet",
+          address: "any wallet (one-shot ref)",
           value: (ada: [`(N + 1) × n` + fee]),
         ),
       ),
@@ -145,20 +147,23 @@
           name: "Reserved c1",
           address: node_address,
           value: node_value,
-          datum: ("Reserved": "", "crch": [`c1`], "prev_crch": [`#""`]),
+          datum: ("Reserved (inline)": "", "crch": [`c1`], "prev_crch": [`#""`]),
+          reference_script: "none",
         ),
         (name: "...", dots: true),
         (
           name: "Reserved cN",
           address: node_address,
           value: node_value,
-          datum: ("Reserved": "", "crch": [`cN`], "prev_crch": [`c(N−1)`]),
+          datum: ("Reserved (inline)": "", "crch": [`cN`], "prev_crch": [`c(N−1)`]),
+          reference_script: "none",
         ),
         (
           name: "Tail",
           address: node_address,
           value: node_value,
-          datum: ("Tail": "", "prev_crch": [`cN` (`#""` if `N` = 0)], "prev_pool": [`#""`]),
+          datum: ("Tail (inline)": "", "prev_crch": [`cN` (`#""` if `N` = 0)], "prev_pool": [`#""`]),
+          reference_script: "none",
         ),
         (name: "Change", address: "any wallet", value: (ada: "rest")),
       ),
@@ -196,31 +201,35 @@
       (
         (
           name: "crch anchor",
-          address: node_in,
+          address: node_address,
           redeemer: [`Void`],
-          value: node_value,
-          datum: ("Tail, Reserved or any Registration": "", "crch": [`kc` > `cr` (none on the Tail)], "prev_crch": [`pc` < `cr`]),
+          value: (ada: [`a1`], "night_registration token": "1"),
+          datum: ("Tail, Reserved or Registration (inline)": "", "crch": [`kc` > `cr` (none on the Tail)], "prev_crch": [`pc` < `cr`]),
+          reference_script: "none",
         ),
         (
           name: "pool anchor",
-          address: node_in,
+          address: node_address,
           redeemer: [`Void`],
-          value: node_value,
-          datum: ("Tail or active Registration": "", "pool_id": [`kp` > `p` (none on the Tail)], "prev_pool": [`pp` < `p`]),
+          value: (ada: [`a2`], "night_registration token": "1"),
+          datum: ("Tail or active Registration (inline)": "", "pool_id": [`kp` > `p` (none on the Tail)], "prev_pool": [`pp` < `p`]),
+          reference_script: "none",
         ),
       ),
       (
         (
           name: "crch anchor",
           address: node_address,
-          value: (ada: [$>=$ `n`], "night_registration token": "1"),
+          value: (ada: [$>=$ `a1`], "night_registration token": "1"),
           datum: ("prev_crch": [`cr`], "every other field": [unchanged]),
+          reference_script: "none",
         ),
         (
           name: "pool anchor",
           address: node_address,
-          value: (ada: [$>=$ `n`], "night_registration token": "1"),
+          value: (ada: [$>=$ `a2`], "night_registration token": "1"),
           datum: ("prev_pool": [`p`], "every other field": [unchanged]),
+          reference_script: "none",
         ),
       ),
       [The crch anchor and the pool anchor are two different UTxOs here; diagram 7b shows one UTxO that is both. The crch anchor may be the Tail, a Reserved node or a Registration, active or not. The pool anchor may be the Tail or an active Registration.],
@@ -234,28 +243,30 @@
       (
         (
           name: "Anchor",
-          address: node_in,
+          address: node_address,
           redeemer: [`Void`],
-          value: node_value,
+          value: (ada: [`a`], "night_registration token": "1"),
           datum: (
-            "Tail or active Registration": "",
+            "Tail or active Registration (inline)": "",
             "crch": [`kc` > `cr` (none on the Tail)],
             "prev_crch": [`pc` < `cr`],
             "pool_id": [`kp` > `p` (none on the Tail)],
             "prev_pool": [`pp` < `p`],
           ),
+          reference_script: "none",
         ),
       ),
       (
         (
           name: "Anchor",
           address: node_address,
-          value: (ada: [$>=$ `n`], "night_registration token": "1"),
+          value: (ada: [$>=$ `a`], "night_registration token": "1"),
           datum: (
             "prev_crch": [`cr`],
             "prev_pool": [`p`],
             "every other field": [unchanged],
           ),
+          reference_script: "none",
         ),
       ),
       [One UTxO is both the crch anchor and the pool anchor, so the transaction spends that node once, its output carries both link changes, and there is no third node output. Only the Tail or an active Registration can be both, because only those nodes are in both lists. The Tail is the anchor of a new last node, when `cr` and `p` both sort after the last node of their lists. A Reserved node or an inactive Registration is never in the pool list, so when the crch anchor is one of those, the Create needs two anchors (diagram 7a).],
@@ -268,7 +279,7 @@
       inputs: (
         (
           name: "Node",
-          address: node_in,
+          address: node_address,
           redeemer: [`Void`],
           value: node_value,
           datum: registration(),
@@ -284,6 +295,7 @@
             owner: [`o'`: `o` unless the cold key signs],
             rest: ([`k'`], [`s'`], [`ra'`], [`fc'`], [`at'`]),
           ),
+          reference_script: "none",
         ),
         (name: "Change", address: "any wallet", value: (ada: [`n + F − n' − fee`])),
       ),
@@ -313,17 +325,19 @@
       inputs: (
         (
           name: "pool anchor",
-          address: node_in,
+          address: node_address,
           redeemer: [`Void`],
-          value: node_value,
-          datum: ("Tail or active Registration": "", "prev_pool": [`p`]),
+          value: (ada: [`a`], "night_registration token": "1"),
+          datum: ("Tail or active Registration (inline)": "", "prev_pool": [`p`]),
+          reference_script: "none",
         ),
         (
           name: "Node",
-          address: node_in,
+          address: node_address,
           redeemer: [`Void`],
           value: node_value,
           datum: registration(),
+          reference_script: "none",
         ),
       ),
       outputs: (
@@ -332,7 +346,7 @@
           address: node_address,
           value: (ada: [`n'`, the ledger minimum], "night_registration token": "1"),
           datum: (
-            "Registration": "",
+            "Registration (inline)": "",
             "active": [`False`],
             "crch": [`cr`],
             "prev_crch": [`pc`],
@@ -346,12 +360,14 @@
             "fixed_cost": [0],
             "attributes": [`[]`],
           ),
+          reference_script: "none",
         ),
         (
           name: "pool anchor",
           address: node_address,
-          value: node_value,
+          value: (ada: [$>=$ `a`], "night_registration token": "1"),
           datum: ("prev_pool": [`pp`], "every other field": [unchanged]),
+          reference_script: "none",
         ),
         (name: "Refund", address: "anywhere", value: (ada: [`n − n'` − fee])),
       ),

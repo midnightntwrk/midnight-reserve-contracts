@@ -4,34 +4,37 @@
 // `just tx-diagrams` renders one SVG per entry of `txs` into svg/.
 #import "tx.typ": *
 
-#set page(width: 98em, height: auto, margin: 1.5em, fill: white)
+#set page(width: 102em, height: auto, margin: 1.5em, fill: white)
 #set text(size: 10pt)
-#let note = note.with(width: 92em)
+#let note = note.with(width: 96em)
+#let vanilla_transaction = vanilla_transaction.with(inputWidth: 23em)
 
 #let state_only_in(datum, forever: "reserve_forever") = (
   name: "Reserve state",
-  address: raw(forever),
+  address: [#raw(forever), no stake part],
   redeemer: [`0`, unread],
   value: (ada: [`f`], (forever + " token"): "1"),
   datum: datum,
 )
 
-#let reserve_in(datum, forever: "reserve_forever", night: "NIGHT", ada: [`a`], qty: [`n`]) = (
+#let reserve_in(datum, forever: "reserve_forever", night: "NIGHT", ada: [`a`], qty: [`n`, none if 0]) = (
   name: "Reserve",
-  address: raw(forever),
+  address: [#raw(forever), no stake part],
   redeemer: [`0`, unread],
   value: (ada: ada, (forever + " token"): "1", (night): qty),
   datum: datum,
 )
 
-#let reserve_out(datum, forever: "reserve_forever", night: "NIGHT", ada: [$>=$ `a`], qty: [`n`]) = (
+#let reserve_out(datum, forever: "reserve_forever", night: "NIGHT", ada: [$>=$ `a`], qty: [`n`, none if 0]) = (
   name: "Reserve",
   address: [#raw(forever), no stake part],
   value: (ada: ada, (forever + " token"): "1", (night): qty),
   datum: datum,
+  reference_script: "none",
 )
 
 #let state(c: [`c`], q: [`q`], s: [`s`], paused: [`p`]) = (
+  "ReserveRewardState (inline)": "",
   "curve_remaining_star": c,
   "cumulative_released_star": q,
   "next_interval_start_ms": s,
@@ -44,9 +47,11 @@
   reference: true,
   value: (ada: "any", "reserve_two_stage \"main\"": "1"),
   datum: (
+    "UpgradeState (inline)": "",
     "logic": [`reserve_logic_v2`],
     "mitigation_logic": [`ml` (`#""` today)],
     "auth": [`main_gov_auth`],
+    "mitigation_auth": [`ma` (`#""` until freeze)],
   ),
 )
 
@@ -56,21 +61,21 @@
     address: raw(threshold),
     reference: true,
     value: (ada: "any", (threshold + " token"): "1"),
-    datum: ("MultisigThreshold": ""),
+    datum: ("MultisigThreshold (inline)": ""),
   ),
   (
     name: "Technical Authority",
     address: [`technical_authority_forever`],
     reference: true,
     value: (ada: "any", "technical_authority_forever token": "1"),
-    datum: ("Versioned<Multisig>": ""),
+    datum: ("Versioned<Multisig> (inline)": ""),
   ),
   (
     name: "Council",
     address: [`council_forever`],
     reference: true,
     value: (ada: "any", "council_forever token": "1"),
-    datum: ("Versioned<Multisig>": ""),
+    datum: ("Versioned<Multisig> (inline)": ""),
   ),
 )
 
@@ -106,6 +111,7 @@
   round: [`r`],
   logic_round: [`lr`],
 ) = (
+  "UpgradeState (inline)": "",
   "logic": logic,
   "mitigation_logic": mitigation_logic,
   "auth": auth,
@@ -119,7 +125,7 @@
   address: [`council_two_stage`],
   reference: true,
   value: (ada: "any", "council_two_stage \"main\"": "1"),
-  datum: ("auth": [`main_gov_auth`]),
+  datum: ("UpgradeState (inline)": "", "auth": [`main_gov_auth`]),
 )
 
 #let stage_tx(title, field, new_hash, staging_after, notes) = vanilla_transaction(
@@ -189,6 +195,7 @@
     [`reserve_logic_v2`: 0, #action],
     mitigation,
     [`main_gov_auth`: 0, redeemer unread],
+    [`ma`: 0, if `ma` $!=$ `#""`],
   ),
   signatures: gov_signatures,
   notes: note[
@@ -212,9 +219,9 @@
 /// forever-NFT UTxO: ADA and at least `release_initial_reserve_star` of NIGHT.
 #let night_in(forever, night) = (
   name: "Reserve NIGHT",
-  address: raw(forever),
+  address: [#raw(forever), no stake part],
   redeemer: [`0`, unread],
-  value: (ada: [`a`], (night): [`n`]),
+  value: (ada: [`a`], (night): [`n` ($>=$ \ #h(3.2em) `release_initial_reserve_star`)]),
 )
 
 #let init_out = state(
@@ -252,7 +259,7 @@
     "10-register-credential",
     vanilla_transaction(
       "Register reserve_logic_v2's stake credential",
-      inputs: (funding,),
+      inputs: ((name: "Funding", address: "any wallet", value: (ada: [`keyDeposit` + fee])),),
       outputs: (change,),
       certificates: ([`RegisterCredential(` \ `  Script(reserve_logic_v2),` \ `  keyDeposit)`, redeemer unread],),
       notes: note[
@@ -273,7 +280,7 @@
       inputs: (
         (
           name: "Seed UTxO",
-          address: "any wallet",
+          address: "any wallet (one-shot ref)",
           value: (ada: "min UTxO + fee"),
         ),
       ),
@@ -283,7 +290,7 @@
           address: [`reserve_staging_params`, no stake part],
           value: (ada: "min UTxO", "reserve_staging_params token": "1"),
           datum: (
-            "ReserveStagingParams": "",
+            "ReserveStagingParams (inline)": "",
             "cnight_test_policy": [28 bytes],
             "forever_script_hash": [28 bytes],
             "destination_hash": [28 bytes],
@@ -324,10 +331,10 @@
       inputs: (
         (
           name: "Staging params",
-          address: [`reserve_staging_params`],
+          address: [`reserve_staging_params`, no stake part],
           redeemer: [`Void`, unread],
           value: (ada: "min UTxO", "reserve_staging_params token": "1"),
-          datum: ("ReserveStagingParams": ""),
+          datum: ("ReserveStagingParams (inline)": ""),
         ),
         funding,
         ..gov_refs("staging_gov_threshold"),
@@ -360,14 +367,14 @@
     vanilla_transaction(
       "Init on the main track: merge forever NFT and NIGHT into one Reserve UTxO",
       inputs: (
-        state_only_in(("any datum, unread": [the deploy datum `Constr 0 [0, 0]`])),
+        state_only_in(("any datum, unread": [deploy datum \ #h(2.4em) `Constr 0 [0, 0]`])),
         night_in("reserve_forever", "NIGHT"),
         funding,
         main_ref,
         ..gov_refs("main_gov_threshold"),
       ),
       outputs: (
-        reserve_out(init_out, ada: [$>=$ `f + a`]),
+        reserve_out(init_out, ada: [$>=$ `f + a`], qty: [`n`]),
         gov_change,
       ),
       mint: gov_mint,
@@ -399,15 +406,16 @@
     vanilla_transaction(
       "Init on the staging track",
       inputs: (
-        state_only_in(("any datum, unread": [the deploy datum `Constr 0 [0, 0]`]), forever: "reserve_staging_forever"),
+        state_only_in(("any datum, unread": [deploy datum \ #h(2.4em) `Constr 0 [0, 0]`]), forever: "reserve_staging_forever"),
         night_in("reserve_staging_forever", "test NIGHT"),
         funding,
-        upgrade_state("Two-stage main", "main", reference: true, ("logic": [`reserve_logic`, not v2])),
+        upgrade_state("Two-stage main", "main", reference: true, ("UpgradeState (inline)": "", "logic": [`reserve_logic`, not v2])),
         upgrade_state(
           "Two-stage staging",
           "staging",
           reference: true,
           (
+            "UpgradeState (inline)": "",
             "logic": [`reserve_logic_v2`],
             "mitigation_logic": [`sml`],
             "auth": [`staging_gov_auth`],
@@ -416,15 +424,16 @@
         ),
         (
           name: "Staging params",
-          address: [`reserve_staging_params`],
+          address: [`reserve_staging_params`, no stake part],
           reference: true,
           value: (ada: "min UTxO", "reserve_staging_params token": "1"),
-          datum: ("ReserveStagingParams": ""),
+          datum: ("ReserveStagingParams (inline)": ""),
         ),
         ..gov_refs("staging_gov_threshold"),
+        council_main_ref,
       ),
       outputs: (
-        reserve_out(init_out, forever: "reserve_staging_forever", night: "test NIGHT", ada: [$>=$ `f + a`]),
+        reserve_out(init_out, forever: "reserve_staging_forever", night: "test NIGHT", ada: [$>=$ `f + a`], qty: [`n`]),
         gov_change,
       ),
       mint: gov_mint,
@@ -457,7 +466,7 @@
     vanilla_transaction(
       "Release one interval to the ICS",
       inputs: (
-        reserve_in(state(c: [`c` > 0], paused: [`False`])),
+        reserve_in(state(c: [`c` > 0], paused: [`False`]), qty: [`n` $>=$ `Δ`]),
         (name: "Funding", address: "any wallet", value: (ada: "min UTxO + fee")),
         main_ref,
       ),
@@ -467,6 +476,7 @@
           address: [`ics_forever`, no stake part],
           value: (ada: "min UTxO", "NIGHT": [`Δ`]),
           datum: ("inline": [any]),
+          reference_script: "none",
         ),
         reserve_out(
           state(
