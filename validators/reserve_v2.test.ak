@@ -17,7 +17,7 @@ use cardano/transaction.{
 use config
 use logic/reserve.{initial_state}
 use logic/types_v2.{
-  BurnInitToken, Init, MintInitTokens, Pause, Release, ReserveAction,
+  BurnInitMintMark, Init, MintInitTokens, Pause, Release, ReserveAction,
   ReserveRewardState, ReserveStagingParams, Unpause,
 }
 use reserve_v2
@@ -64,9 +64,9 @@ const interval_ms = config.release_interval_ms
 
 const window = config.release_max_validity_window_ms
 
-/// The reserve's NIGHT in these tests, PR 406's provisional initial reward reserve. Init
-/// reads it from the NIGHT reference input (user decision, 12-09).
-const c0 = 6_000_000_000_873_988
+/// The reserve's NIGHT in these tests, PR 406's provisional initial reward reserve, which
+/// reserve_logic_v2 compiles in (user decision, 12-09).
+const c0 = config.release_initial_reserve_star
 
 /// min(c0, ceil(c0 × release_factor_n / release_factor_d)), computed off-chain.
 const d0 = 345_205_479_507
@@ -152,13 +152,32 @@ fn state(forever: ByteArray, datum: Data) -> Output {
   )
 }
 
-fn night_utxo(forever: ByteArray, policy: ByteArray, qty: Int) -> Output {
+/// A NIGHT UTxO at the forever address with no mark: the reserve's NIGHT before Init.
+fn unmarked_night(forever: ByteArray, policy: ByteArray, qty: Int) -> Output {
   Output(
     at(forever),
     from_lovelace(5_000_000) |> add(policy, config.cnight_name, qty),
     NoDatum,
     None,
   )
+}
+
+/// The mark that Init mints on the track of this forever script.
+fn mark_of(forever: ByteArray) -> ByteArray {
+  if forever == reserve {
+    "mark_main"
+  } else {
+    "mark_staging"
+  }
+}
+
+/// The reserve NIGHT UTxO after Init: its NIGHT and its track's mark.
+fn night_utxo(forever: ByteArray, policy: ByteArray, qty: Int) -> Output {
+  let output = unmarked_night(forever, policy, qty)
+  Output {
+    ..output,
+    value: output.value |> add(logic_hash, mark_of(forever), 1),
+  }
 }
 
 fn ics_out(destination: ByteArray, policy: ByteArray, qty: Int) -> Output {
@@ -188,7 +207,7 @@ fn mint(tx: Transaction) -> Bool {
 
 fn burn(tx: Transaction) -> Bool {
   reserve_v2.reserve_logic_v2.else(
-    ScriptContext(tx, BurnInitToken, Minting(logic_hash)),
+    ScriptContext(tx, BurnInitMintMark, Minting(logic_hash)),
   )
 }
 
@@ -518,28 +537,24 @@ test d11b_params_withdraw_purpose() fail {
 // Diagram 12a and 12b: Init
 // -----------------------------------------------------------------------------
 
-fn night_ref(forever: ByteArray, policy: ByteArray, qty: Int) -> Input {
-  input(92, night_utxo(forever, policy, qty))
-}
-
 /// Init on the main track, after the staging Init burned "staging": the state
-/// input holds the deploy datum, the wallet UTxO holds "main".
+/// input holds the deploy datum, the wallet UTxO holds "main", and the reserve's
+/// unmarked NIGHT UTxO comes back marked.
 fn init_main_tx() -> Transaction {
   Transaction {
     ..placeholder,
     inputs: [
       input(1, state(reserve, deploy_datum)),
       input(2, wallet(from_lovelace(2_000_000) |> add(logic_hash, "main", 1))),
+      input(3, unmarked_night(reserve, night, c0)),
     ],
     outputs: [
-      state(reserve, initial_state(c0)),
+      state(reserve, initial_state()),
+      night_utxo(reserve, night, c0),
       wallet(from_lovelace(2_000_000)),
     ],
-    reference_inputs: [
-      two_stage_main(logic_hash),
-      night_ref(reserve, night, c0),
-    ],
-    mint: from_asset(logic_hash, "main", -1),
+    reference_inputs: [two_stage_main(logic_hash)],
+    mint: from_asset(logic_hash, "main", -1) |> add(logic_hash, "mark_main", 1),
     withdrawals: [Pair(Script(auth_hash), 0)],
     redeemers: [Pair(Withdraw(Script(logic_hash)), as_data(Init))],
   }
@@ -560,37 +575,52 @@ fn init_staging_tx() -> Transaction {
             |> add(logic_hash, "staging", 1),
         ),
       ),
+      input(3, unmarked_night(staging_reserve, test_night, c0)),
     ],
     outputs: [
-      state(staging_reserve, initial_state(c0)),
+      state(staging_reserve, initial_state()),
+      night_utxo(staging_reserve, test_night, c0),
       wallet(from_lovelace(2_000_000) |> add(logic_hash, "main", 1)),
     ],
     reference_inputs: [
       two_stage_main(old_logic),
       two_stage_staging(logic_hash, ""),
       params_ref(),
-      night_ref(staging_reserve, test_night, c0),
     ],
-    mint: from_asset(logic_hash, "staging", -1),
+    mint: from_asset(logic_hash, "mark_staging", 1)
+      |> add(logic_hash, "staging", -1),
     withdrawals: [Pair(Script(staging_auth_hash), 0)],
     redeemers: [Pair(Withdraw(Script(logic_hash)), as_data(Init))],
   }
 }
 
-/// An ADA-only reference input at the forever address comes before the NIGHT
-/// one: Init still finds the NIGHT reference.
-test d12a_init_night_ref_after_decoy_ok() {
+/// Init on the main track with these outputs in place of its three.
+fn init_main_outputs(outputs: List<Output>) -> Bool {
+  withdraw(Transaction { ..init_main_tx(), outputs }, Init)
+}
+
+/// Init on the main track with this NIGHT input and this NIGHT output.
+fn init_main_night(night_in: Output, night_out: Output) -> Bool {
   withdraw(
     Transaction {
       ..init_main_tx(),
-      reference_inputs: [
-        two_stage_main(logic_hash),
-        input(70, night_utxo(reserve, night, 0)),
-        night_ref(reserve, night, c0),
+      inputs: list.concat(
+        list.take(init_main_tx().inputs, 2),
+        [input(3, night_in)],
+      ),
+      outputs: [
+        state(reserve, initial_state()),
+        night_out,
+        wallet(from_lovelace(2_000_000)),
       ],
     },
     Init,
   )
+}
+
+/// Init on the main track with this mint.
+fn init_main_mint(mint: Value) -> Bool {
+  withdraw(Transaction { ..init_main_tx(), mint }, Init)
 }
 
 test d12a_init_main_ok() {
@@ -599,15 +629,23 @@ test d12a_init_main_ok() {
 
 /// Diagram 12a: the state output comes first.
 test d12a_init_state_not_first() fail {
-  withdraw(
-    Transaction {
-      ..init_main_tx(),
-      outputs: [
-        wallet(from_lovelace(2_000_000)),
-        state(reserve, initial_state(c0)),
-      ],
-    },
-    Init,
+  init_main_outputs(
+    [
+      wallet(from_lovelace(2_000_000)),
+      state(reserve, initial_state()),
+      night_utxo(reserve, night, c0),
+    ],
+  )
+}
+
+/// Diagram 12a: the marked NIGHT output comes second.
+test d12a_init_night_not_second() fail {
+  init_main_outputs(
+    [
+      state(reserve, initial_state()),
+      wallet(from_lovelace(2_000_000)),
+      night_utxo(reserve, night, c0),
+    ],
   )
 }
 
@@ -660,15 +698,13 @@ test d12b_init_staging_with_main_auth() fail {
 }
 
 test d12b_init_staging_with_mitigation_auth_ok() {
-  let tx = init_staging_tx()
   withdraw(
     Transaction {
-      ..tx,
+      ..init_staging_tx(),
       reference_inputs: [
         two_stage_main(old_logic),
         two_stage_staging(logic_hash, other_hash),
         params_ref(),
-        night_ref(staging_reserve, test_night, c0),
       ],
       withdrawals: [
         Pair(Script(staging_auth_hash), 0),
@@ -680,15 +716,13 @@ test d12b_init_staging_with_mitigation_auth_ok() {
 }
 
 test d12b_init_staging_without_mitigation_auth() fail {
-  let tx = init_staging_tx()
   withdraw(
     Transaction {
-      ..tx,
+      ..init_staging_tx(),
       reference_inputs: [
         two_stage_main(old_logic),
         two_stage_staging(logic_hash, other_hash),
         params_ref(),
-        night_ref(staging_reserve, test_night, c0),
       ],
     },
     Init,
@@ -696,15 +730,10 @@ test d12b_init_staging_without_mitigation_auth() fail {
 }
 
 test d12b_init_staging_without_staging_utxo() fail {
-  let tx = init_staging_tx()
   withdraw(
     Transaction {
-      ..tx,
-      reference_inputs: [
-        two_stage_main(old_logic),
-        params_ref(),
-        night_ref(staging_reserve, test_night, c0),
-      ],
+      ..init_staging_tx(),
+      reference_inputs: [two_stage_main(old_logic), params_ref()],
     },
     Init,
   )
@@ -739,7 +768,7 @@ fn init_main_from(state_in: Output) -> Bool {
 }
 
 test d12_init_ignores_initialized_state_ok() {
-  init_main_from(state(reserve, initial_state(c0)))
+  init_main_from(state(reserve, initial_state()))
 }
 
 test d12_init_ignores_released_state_ok() {
@@ -758,13 +787,11 @@ test d12_init_ignores_datum_hash_ok() {
   init_main_from(Output { ..state(reserve, Void), datum: DatumHash(#"00") })
 }
 
+// The mint: exactly −1 of the track's init token and +1 of its mark.
+
 test d12a_init_main_burns_staging() fail {
-  withdraw(
-    Transaction {
-      ..init_main_tx(),
-      mint: from_asset(logic_hash, "staging", -1),
-    },
-    Init,
+  init_main_mint(
+    from_asset(logic_hash, "staging", -1) |> add(logic_hash, "mark_main", 1),
   )
 }
 
@@ -772,78 +799,256 @@ test d12b_init_staging_burns_main() fail {
   withdraw(
     Transaction {
       ..init_staging_tx(),
-      mint: from_asset(logic_hash, "main", -1),
+      mint: from_asset(logic_hash, "main", -1)
+        |> add(logic_hash, "mark_staging", 1),
     },
     Init,
   )
 }
 
 test d12_init_burns_both() fail {
-  withdraw(
-    Transaction {
-      ..init_main_tx(),
-      mint: from_asset(logic_hash, "main", -1) |> add(logic_hash, "staging", -1),
-    },
-    Init,
+  init_main_mint(
+    from_asset(logic_hash, "main", -1)
+      |> add(logic_hash, "staging", -1)
+      |> add(logic_hash, "mark_main", 1),
   )
 }
 
 test d12_init_without_burn() fail {
-  withdraw(Transaction { ..init_main_tx(), mint: assets.zero }, Init)
+  init_main_mint(from_asset(logic_hash, "mark_main", 1))
 }
 
-/// Init writes the NIGHT of the reference input, whatever the amount.
-test d12_init_writes_the_night_it_reads_ok() {
+test d12_init_without_mark() fail {
+  init_main_mint(from_asset(logic_hash, "main", -1))
+}
+
+test d12_init_without_mint() fail {
+  init_main_mint(assets.zero)
+}
+
+test d12_init_two_marks() fail {
+  init_main_mint(
+    from_asset(logic_hash, "main", -1) |> add(logic_hash, "mark_main", 2),
+  )
+}
+
+/// The main track's Init mints the staging track's mark.
+test d12a_init_main_mints_staging_mark() fail {
   withdraw(
     Transaction {
       ..init_main_tx(),
       outputs: [
-        state(reserve, initial_state(c0 - 1)),
+        state(reserve, initial_state()),
+        Output {
+          ..unmarked_night(reserve, night, c0),
+          value: unmarked_night(reserve, night, c0).value
+            |> add(logic_hash, "mark_staging", 1),
+        },
         wallet(from_lovelace(2_000_000)),
       ],
-      reference_inputs: [
-        two_stage_main(logic_hash),
-        night_ref(reserve, night, c0 - 1),
-      ],
+      mint: from_asset(logic_hash, "main", -1)
+        |> add(logic_hash, "mark_staging", 1),
     },
     Init,
   )
 }
 
-/// The state output's curve_remaining_star is not the NIGHT of the reference input.
+// The NIGHT: at least the compiled initial reserve, all of it marked.
+
+/// More NIGHT than the compiled initial reserve: Init marks all of it and still
+/// writes the compiled amount, so the excess is never released.
+test d12_init_more_night_ok() {
+  init_main_night(
+    unmarked_night(reserve, night, c0 + 1),
+    night_utxo(reserve, night, c0 + 1),
+  )
+}
+
+test d12_init_less_night() fail {
+  init_main_night(
+    unmarked_night(reserve, night, c0 - 1),
+    night_utxo(reserve, night, c0 - 1),
+  )
+}
+
+/// The state output's curve_remaining_star is the NIGHT it marks, not the
+/// compiled initial reserve.
 test d12_init_writes_another_amount() fail {
   withdraw(
     Transaction {
       ..init_main_tx(),
-      reference_inputs: [
-        two_stage_main(logic_hash),
-        night_ref(reserve, night, c0 - 1),
+      inputs: list.concat(
+        list.take(init_main_tx().inputs, 2),
+        [input(3, unmarked_night(reserve, night, c0 + 1))],
+      ),
+      outputs: [
+        state(
+          reserve,
+          ReserveRewardState { ..initial_state(), curve_remaining_star: c0 + 1 },
+        ),
+        night_utxo(reserve, night, c0 + 1),
+        wallet(from_lovelace(2_000_000)),
       ],
     },
     Init,
   )
 }
 
-/// The reserve NIGHT reference input holds R NIGHT plus a junk token.
-test d12_init_night_ref_foreign_token() fail {
+test d12_init_without_night_input() fail {
   withdraw(
     Transaction {
       ..init_main_tx(),
-      reference_inputs: [
-        two_stage_main(logic_hash),
-        input(
-          92,
-          Output {
-            ..night_utxo(reserve, night, c0),
-            value: night_utxo(reserve, night, c0).value
-              |> add(other_hash, "", 1),
-          },
-        ),
-      ],
+      inputs: list.take(init_main_tx().inputs, 2),
     },
     Init,
   )
 }
+
+test d12_init_two_night_inputs() fail {
+  withdraw(
+    Transaction {
+      ..init_main_tx(),
+      inputs: list.concat(
+        init_main_tx().inputs,
+        [input(4, unmarked_night(reserve, night, 1))],
+      ),
+    },
+    Init,
+  )
+}
+
+/// The NIGHT input sits at the destination, not the forever address.
+test d12_init_night_input_elsewhere() fail {
+  init_main_night(
+    Output { ..unmarked_night(reserve, night, c0), address: at(ics) },
+    night_utxo(reserve, night, c0),
+  )
+}
+
+/// RV1: the NIGHT input sits at the forever script with a stake part.
+test d12_init_night_input_staked() fail {
+  init_main_night(
+    Output { ..unmarked_night(reserve, night, c0), address: staked(reserve) },
+    night_utxo(reserve, night, c0),
+  )
+}
+
+/// The NIGHT input holds test NIGHT; the output holds the compiled NIGHT, so only
+/// the input's policy is wrong.
+test d12a_init_main_test_night() fail {
+  init_main_night(
+    unmarked_night(reserve, test_night, c0),
+    night_utxo(reserve, night, c0),
+  )
+}
+
+test d12_init_night_input_foreign_token() fail {
+  init_main_night(
+    Output {
+      ..unmarked_night(reserve, night, c0),
+      value: unmarked_night(reserve, night, c0).value |> add(other_hash, "", 1),
+    },
+    Output {
+      ..night_utxo(reserve, night, c0),
+      value: night_utxo(reserve, night, c0).value |> add(other_hash, "", 1),
+    },
+  )
+}
+
+/// The NIGHT input's asset name is not cnight_name; the output holds the compiled
+/// NIGHT, so only the input's name is wrong.
+test d12_init_night_input_wrong_name() fail {
+  init_main_night(
+    Output {
+      ..unmarked_night(reserve, night, c0),
+      value: from_lovelace(5_000_000) |> add(night, "other", c0),
+    },
+    night_utxo(reserve, night, c0),
+  )
+}
+
+/// The NIGHT output holds the NIGHT but not the mark, which goes to a wallet.
+test d12_init_night_output_unmarked() fail {
+  init_main_outputs(
+    [
+      state(reserve, initial_state()),
+      unmarked_night(reserve, night, c0),
+      wallet(from_lovelace(2_000_000) |> add(logic_hash, "mark_main", 1)),
+    ],
+  )
+}
+
+/// The marked output keeps less NIGHT than Init spent.
+test d12_init_night_output_takes_some() fail {
+  init_main_night(
+    unmarked_night(reserve, night, c0 + 1),
+    night_utxo(reserve, night, c0),
+  )
+}
+
+/// The NIGHT and the mark go to a wallet.
+test d12_init_takes_night() fail {
+  init_main_outputs(
+    [
+      state(reserve, initial_state()),
+      Output { ..night_utxo(reserve, night, c0), address: at(other_hash) },
+    ],
+  )
+}
+
+test d12_init_night_output_staked() fail {
+  init_main_night(
+    unmarked_night(reserve, night, c0),
+    Output { ..night_utxo(reserve, night, c0), address: staked(reserve) },
+  )
+}
+
+test d12_init_night_output_ada_taken() fail {
+  init_main_night(
+    unmarked_night(reserve, night, c0),
+    Output {
+      ..night_utxo(reserve, night, c0),
+      value: night_utxo(reserve, night, c0).value |> add("", "", -1),
+    },
+  )
+}
+
+test d12_init_night_output_datum_hash() fail {
+  init_main_night(
+    unmarked_night(reserve, night, c0),
+    Output { ..night_utxo(reserve, night, c0), datum: DatumHash(#"00") },
+  )
+}
+
+/// The NIGHT output carries no datum (PR 406 rule 5), not even an inline one.
+test d12_init_night_output_inline_datum() fail {
+  init_main_night(
+    unmarked_night(reserve, night, c0),
+    Output { ..night_utxo(reserve, night, c0), datum: InlineDatum(Void) },
+  )
+}
+
+test d12_init_night_output_reference_script() fail {
+  init_main_night(
+    unmarked_night(reserve, night, c0),
+    Output {
+      ..night_utxo(reserve, night, c0),
+      reference_script: Some(other_hash),
+    },
+  )
+}
+
+test d12_init_night_output_foreign_token() fail {
+  init_main_night(
+    unmarked_night(reserve, night, c0),
+    Output {
+      ..night_utxo(reserve, night, c0),
+      value: night_utxo(reserve, night, c0).value |> add(other_hash, "", 1),
+    },
+  )
+}
+
+// The state
 
 /// The state input holds the forever NFT plus a junk token.
 test d12_init_state_input_foreign_token() fail {
@@ -855,150 +1060,84 @@ test d12_init_state_input_foreign_token() fail {
   )
 }
 
-/// The forever NFT sits at a wallet, and a NIGHT UTxO at the forever address
-/// is spent in its place: Init would drain it.
+/// The forever NFT sits at a wallet: Init finds no state input.
 test d12_init_state_input_outside_forever() fail {
-  withdraw(
-    Transaction {
-      ..init_main_tx(),
-      inputs: [
-        input(
-          1,
-          Output { ..state(reserve, deploy_datum), address: at(other_hash) },
-        ),
-        input(3, night_utxo(reserve, night, c0)),
-        ..list.drop(init_main_tx().inputs, 1)
-      ],
-    },
-    Init,
+  init_main_from(
+    Output { ..state(reserve, deploy_datum), address: at(other_hash) },
   )
 }
 
 /// The state output holds the forever NFT plus a junk token.
 test d12_init_state_output_foreign_token() fail {
-  withdraw(
-    Transaction {
-      ..init_main_tx(),
-      outputs: [
-        Output {
-          ..state(reserve, initial_state(c0)),
-          value: state(reserve, initial_state(c0)).value
-            |> add(other_hash, "", 1),
-        },
-        wallet(from_lovelace(2_000_000) |> add(logic_hash, "staging", 1)),
-      ],
-    },
-    Init,
+  init_main_outputs(
+    [
+      Output {
+        ..state(reserve, initial_state()),
+        value: state(reserve, initial_state()).value |> add(other_hash, "", 1),
+      },
+      night_utxo(reserve, night, c0),
+      wallet(from_lovelace(2_000_000)),
+    ],
   )
 }
 
 /// The state output carries a reference script (user decision, 11-21).
 test d12_init_state_output_reference_script() fail {
-  withdraw(
-    Transaction {
-      ..init_main_tx(),
-      outputs: [
-        Output {
-          ..state(reserve, initial_state(c0)),
-          reference_script: Some(other_hash),
-        },
-        wallet(from_lovelace(2_000_000) |> add(logic_hash, "staging", 1)),
-      ],
-    },
-    Init,
+  init_main_outputs(
+    [
+      Output {
+        ..state(reserve, initial_state()),
+        reference_script: Some(other_hash),
+      },
+      night_utxo(reserve, night, c0),
+      wallet(from_lovelace(2_000_000)),
+    ],
   )
 }
 
 /// The forever NFT goes to a wallet, and an ADA-only placeholder with the
 /// state datum stays at the forever address.
 test d12_init_state_output_to_wallet() fail {
-  withdraw(
-    Transaction {
-      ..init_main_tx(),
-      outputs: [
-        Output {
-          ..state(reserve, initial_state(c0)),
-          value: from_lovelace(2_000_000),
-        },
-        Output { ..state(reserve, initial_state(c0)), address: at(other_hash) },
-      ],
-    },
-    Init,
-  )
-}
-
-test d12_init_without_night_ref() fail {
-  withdraw(
-    Transaction {
-      ..init_main_tx(),
-      reference_inputs: [two_stage_main(logic_hash)],
-    },
-    Init,
-  )
-}
-
-test d12_init_night_ref_elsewhere() fail {
-  withdraw(
-    Transaction {
-      ..init_main_tx(),
-      reference_inputs: [two_stage_main(logic_hash), night_ref(ics, night, c0)],
-    },
-    Init,
-  )
-}
-
-test d12a_init_main_test_night() fail {
-  withdraw(
-    Transaction {
-      ..init_main_tx(),
-      reference_inputs: [
-        two_stage_main(logic_hash),
-        night_ref(reserve, test_night, c0),
-      ],
-    },
-    Init,
+  init_main_outputs(
+    [
+      Output {
+        ..state(reserve, initial_state()),
+        value: from_lovelace(2_000_000),
+      },
+      night_utxo(reserve, night, c0),
+      Output { ..state(reserve, initial_state()), address: at(other_hash) },
+    ],
   )
 }
 
 test d12_init_wrong_state() fail {
-  withdraw(
-    Transaction {
-      ..init_main_tx(),
-      outputs: [
-        state(reserve, ReserveRewardState { ..initial_state(c0), paused: True }),
-      ],
-    },
-    Init,
-  )
-}
-
-test d12_init_takes_night() fail {
-  withdraw(
-    Transaction {
-      ..init_main_tx(),
-      inputs: [
-        input(1, state(reserve, deploy_datum)),
-        input(3, night_utxo(reserve, night, c0)),
-      ],
-      outputs: [
-        state(reserve, initial_state(c0)),
-        wallet(from_lovelace(5_000_000) |> add(night, config.cnight_name, c0)),
-      ],
-    },
-    Init,
+  init_main_outputs(
+    [
+      state(reserve, ReserveRewardState { ..initial_state(), paused: True }),
+      night_utxo(reserve, night, c0),
+      wallet(from_lovelace(2_000_000)),
+    ],
   )
 }
 
 test d12_init_extra_forever_output() fail {
-  withdraw(
-    Transaction {
-      ..init_main_tx(),
-      outputs: [
-        state(reserve, initial_state(c0)),
-        night_utxo(reserve, night, 0),
-      ],
-    },
-    Init,
+  init_main_outputs(
+    [
+      state(reserve, initial_state()),
+      night_utxo(reserve, night, c0),
+      unmarked_night(reserve, night, 0),
+    ],
+  )
+}
+
+/// An output of the forever script under a stake part.
+test d12_init_extra_staked_forever_output() fail {
+  init_main_outputs(
+    [
+      state(reserve, initial_state()),
+      night_utxo(reserve, night, c0),
+      Output { ..unmarked_night(reserve, night, 0), address: staked(reserve) },
+    ],
   )
 }
 
@@ -1099,20 +1238,63 @@ test d13_release_from_staked_state() fail {
   )
 }
 
-/// RV1: Init reads its NIGHT from the forever script with a stake part.
-test d12_init_night_ref_staked() fail {
+/// RV1: a Release that also spends a UTxO of the forever script with a stake part.
+test d13_release_with_staked_forever_input() fail {
   withdraw(
     Transaction {
-      ..init_main_tx(),
-      reference_inputs: [
-        two_stage_main(logic_hash),
-        input(
-          92,
-          Output { ..night_utxo(reserve, night, c0), address: staked(reserve) },
-        ),
-      ],
+      ..release_tx(),
+      inputs: list.concat(
+        release_tx().inputs,
+        [
+          input(
+            3,
+            Output {
+              ..unmarked_night(reserve, night, 1),
+              address: staked(reserve),
+            },
+          ),
+        ],
+      ),
     },
-    Init,
+    Release,
+  )
+}
+
+/// The NIGHT output keeps the NIGHT, and the mark goes to a wallet.
+test d13_release_night_output_unmarked() fail {
+  release_outputs(
+    [
+      ics_out(ics, night, d0),
+      unmarked_night(reserve, night, c0 - d0),
+      state(reserve, s1),
+      wallet(from_lovelace(2_000_000) |> add(logic_hash, "mark_main", 1)),
+    ],
+  )
+}
+
+/// reserve_logic_v2 under a hash that sorts below NIGHT's policy: the mark comes
+/// first in the reserve NIGHT UTxO's value.
+test d13_release_mark_sorts_first_ok() {
+  let low = #"00000000000000000000000000000000000000000000000000000000"
+  let marked =
+    fn(qty) {
+      Output {
+        ..unmarked_night(reserve, night, qty),
+        value: unmarked_night(reserve, night, qty).value
+          |> add(low, "mark_main", 1),
+      }
+    }
+  reserve_v2.reserve_logic_v2.else(
+    ScriptContext(
+      Transaction {
+        ..release_tx(),
+        inputs: [input(1, state(reserve, s0)), input(2, marked(c0))],
+        outputs: [ics_out(ics, night, d0), marked(c0 - d0), state(reserve, s1)],
+        reference_inputs: [two_stage_main(low)],
+      },
+      Release,
+      Withdrawing(Script(low)),
+    ),
   )
 }
 
@@ -1201,7 +1383,7 @@ test d13_release_last_star_junk() fail {
         ics_out(ics, night, 1),
         Output {
           ..night_utxo(reserve, night, 0),
-          value: from_lovelace(5_000_000) |> add(other_hash, "", 1),
+          value: night_utxo(reserve, night, 0).value |> add(other_hash, "", 1),
         },
         state(
           reserve,
@@ -1371,7 +1553,7 @@ test d13_release_two_night_inputs() fail {
       inputs: [
         input(1, state(reserve, s0)),
         input(2, night_utxo(reserve, night, c0)),
-        input(3, night_utxo(reserve, night, 1)),
+        input(3, unmarked_night(reserve, night, 1)),
       ],
     },
     Release,
@@ -1386,7 +1568,7 @@ test d13_release_two_night_outputs() fail {
         ics_out(ics, night, d0),
         night_utxo(reserve, night, c0 - d0),
         state(reserve, s1),
-        night_utxo(reserve, night, 0),
+        unmarked_night(reserve, night, 0),
       ],
     },
     Release,
@@ -1662,19 +1844,62 @@ test d13_rule7_night_input_foreign_token() fail {
   )
 }
 
-/// release_tx with this NIGHT input value. The NIGHT output holds exactly the
-/// right NIGHT, so rule 5 passes and only rule 7 can refuse these.
+/// release_tx with this NIGHT input value and the main track's mark. The NIGHT
+/// output holds exactly the right NIGHT, so rule 5 passes and only rule 7 can
+/// refuse these.
 fn release_night(night_in: Value) -> Bool {
   withdraw(
     Transaction {
       ..release_tx(),
       inputs: [
         input(1, state(reserve, s0)),
-        input(2, Output { ..night_utxo(reserve, night, c0), value: night_in }),
+        input(
+          2,
+          Output {
+            ..night_utxo(reserve, night, c0),
+            value: night_in |> add(logic_hash, "mark_main", 1),
+          },
+        ),
       ],
     },
     Release,
   )
+}
+
+/// release_tx whose NIGHT input holds the NIGHT and this value's tokens in
+/// place of the mark.
+fn release_night_marked(mark: Value) -> Bool {
+  withdraw(
+    Transaction {
+      ..release_tx(),
+      inputs: [
+        input(1, state(reserve, s0)),
+        input(
+          2,
+          Output {
+            ..unmarked_night(reserve, night, c0),
+            value: assets.merge(unmarked_night(reserve, night, c0).value, mark),
+          },
+        ),
+      ],
+    },
+    Release,
+  )
+}
+
+/// The NIGHT input is not the marked one: a NIGHT UTxO at the forever address that
+/// Init did not mark.
+test d13_rule7_night_input_unmarked() fail {
+  release_night_marked(assets.zero)
+}
+
+test d13_rule7_night_input_staging_mark() fail {
+  release_night_marked(from_asset(logic_hash, "mark_staging", 1))
+}
+
+/// The init token in place of the mark.
+test d13_rule7_night_input_init_token() fail {
+  release_night_marked(from_asset(logic_hash, "main", 1))
 }
 
 /// Junk in the NIGHT input, with a policy that sorts before NIGHT's.
@@ -1765,7 +1990,7 @@ test d13_rule8_night_ada_taken() fail {
     state(reserve, s1),
     Output {
       ..night_utxo(reserve, night, c0 - d0),
-      value: from_lovelace(4_999_999) |> add(night, config.cnight_name, c0 - d0),
+      value: night_utxo(reserve, night, c0 - d0).value |> add("", "", -1),
     },
     ics_out(ics, night, d0),
   )
@@ -1775,6 +2000,15 @@ test d13_rule8_night_datum_hash() fail {
   release_with(
     state(reserve, s1),
     Output { ..night_utxo(reserve, night, c0 - d0), datum: DatumHash(#"00") },
+    ics_out(ics, night, d0),
+  )
+}
+
+/// Rule 5: the NIGHT output carries no datum, not even an inline one.
+test d13_rule5_night_inline_datum() fail {
+  release_with(
+    state(reserve, s1),
+    Output { ..night_utxo(reserve, night, c0 - d0), datum: InlineDatum(Void) },
     ics_out(ics, night, d0),
   )
 }
@@ -2193,7 +2427,7 @@ test d14_pause_extra_forever_output() fail {
       ..pause_tx(False, True),
       outputs: [
         state(reserve, ReserveRewardState { ..s1, paused: True }),
-        night_utxo(reserve, night, 0),
+        unmarked_night(reserve, night, 0),
       ],
     },
     Pause,
@@ -2341,7 +2575,7 @@ test d15_unpause_extra_forever_output() fail {
       ..pause_tx(True, False),
       outputs: [
         state(reserve, ReserveRewardState { ..s1, paused: False }),
-        night_utxo(reserve, night, 0),
+        unmarked_night(reserve, night, 0),
       ],
     },
     Unpause,
@@ -2385,7 +2619,7 @@ test d10_mint_decoy_policy_first() fail {
   )
 }
 
-/// BurnInitToken reads its own withdrawal's redeemer: a Spend redeemer that
+/// BurnInitMintMark reads its own withdrawal's redeemer: a Spend redeemer that
 /// sorts first is Init, the withdrawal's is Release.
 test d12_burn_decoy_redeemer_first() fail {
   burn(
