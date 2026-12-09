@@ -249,11 +249,9 @@ export function checkStaking(
       o.address.stake === null &&
       o.reference_script === undefined &&
       bytes(hashOf(d.owner)) === 28 &&
-      !same(d.owner, self) &&
       bytes(d.pool_id) === 28 &&
       bytes(d.reward_address) === 32 &&
       bytes(hashOf(d.return_address.payment)) === 28 &&
-      !same(d.return_address.payment, self) &&
       (unbond || d.unbond_at === null) &&
       lockValue(o.value) &&
       BigInt(o.value.lovelace) >= BigInt(k.lock_deposit_lovelace)
@@ -288,6 +286,7 @@ export function checkStaking(
       before.unbond_at !== null ||
       !same(before.owner, after.owner) ||
       cnight(output.value) < cnight(input.value) ||
+      (cnight(input.value) === 0n && cnight(output.value) > 0n) ||
       (!same(before.pool_id, after.pool_id) && !registered(after.pool_id)) ||
       (!same(before.return_address, after.return_address) &&
         !authorizes(tx, before.return_address.payment))
@@ -834,7 +833,8 @@ export function checkRegistration(
   } else if (redeemer === "Update") {
     // Update: one active node keeps its crch, crch_signature, pool_id and links; the owner or the
     // cold key signs, and the cold key alone changes the owner. It spends one node, mints nothing,
-    // the updated node is the transaction's first output, and its ADA may rise, never fall.
+    // and the updated node is the transaction's first output; its ADA may fall to the ledger's
+    // min-UTxO (user decision 12-08).
     const [s] = spent;
     const [after] = nodes;
     if (
@@ -842,7 +842,6 @@ export function checkRegistration(
       mint.length > 0 ||
       nodes.length !== 1 ||
       tx.outputs[0] !== created[0] ||
-      !spentOutputs.every(keepsAda) ||
       !("Registration" in s) ||
       !s.Registration.active ||
       !("Registration" in after) ||
