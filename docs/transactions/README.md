@@ -122,7 +122,7 @@ The crch anchor is the node after the new one in the crch list; the pool anchor 
 2. the crch anchor, with `prev_crch` set to the new node's `crch`;
 3. the pool anchor, with `prev_pool` set to the new node's `pool_id`. In 7b there is no third output: output 2 carries both changes.
 
-- Rule 9: both lists stay sorted. The new node's fields meet rule 9 (above), and the anchors, whose links grow, still meet `NODE_DATUM_MAX`, which leaves the links out. The contract checks nothing inside `keys`, `signatures` or `attributes`; Midnight validates them (user decision, 11-14).
+- Rule 9: both lists stay sorted. The new node's fields meet rule 9 (above). Each anchor's output equals its input with one link changed, matched whole as Data; its size and fields were checked when it was written, and `NODE_DATUM_MAX` leaves the links out, so neither is checked again (R1, 12-09). `keys`, `signatures` and `attributes` are typed as Data: the contract checks nothing inside them, and no cast walks their entries; Midnight validates them (user decisions, 11-14 and 12-09).
 - Rule 10: the transaction inserts one Registration node into both lists, with `active` True. The cold key (`pool_id`) signs, and the transaction delegates a stake credential to `pool_id` with either a delegation certificate (`DelegateCredential`) or a register-and-delegate certificate (`RegisterAndDelegateCredential`), whose delegatee names the pool (user decision, 11-13). The certificate may delegate any stake credential; the contract checks only that it names `pool_id`, and the CLI delegates the operator's own stake key by default (user decision, 11-14). No node changes except the new node and the anchors' links.
 
 ### 8. Update a registration
