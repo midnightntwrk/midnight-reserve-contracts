@@ -41,6 +41,10 @@ const old_logic = #"e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1"
 /// The two-stage main `auth` (main_gov_auth).
 const auth_hash = #"a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0"
 
+/// The two-stage staging `auth` (staging_gov_auth).
+const staging_auth_hash =
+  #"a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2"
+
 const other_hash = #"b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0"
 
 const reserve = config.reserve_forever_hash
@@ -112,6 +116,23 @@ fn two_stage_main(logic: ByteArray) -> Input {
       at(config.reserve_two_stage_hash),
       from_lovelace(2_000_000) |> add(config.reserve_two_stage_hash, "main", 1),
       InlineDatum(UpgradeState(logic, "", auth_hash, "", 0, 0)),
+      None,
+    ),
+  )
+}
+
+/// The reserve two-stage staging UTxO naming `logic` as the staged logic, with
+/// staging_gov_auth and this `mitigation_auth`.
+fn two_stage_staging(logic: ByteArray, mitigation_auth: ByteArray) -> Input {
+  input(
+    93,
+    Output(
+      at(config.reserve_two_stage_hash),
+      from_lovelace(2_000_000)
+        |> add(config.reserve_two_stage_hash, "staging", 1),
+      InlineDatum(
+        UpgradeState(logic, "", staging_auth_hash, mitigation_auth, 0, 0),
+      ),
       None,
     ),
   )
@@ -519,6 +540,7 @@ fn init_main_tx() -> Transaction {
       night_ref(reserve, night, c0),
     ],
     mint: from_asset(logic_hash, "main", -1),
+    withdrawals: [Pair(Script(auth_hash), 0)],
     redeemers: [Pair(Withdraw(Script(logic_hash)), as_data(Init))],
   }
 }
@@ -545,10 +567,12 @@ fn init_staging_tx() -> Transaction {
     ],
     reference_inputs: [
       two_stage_main(old_logic),
+      two_stage_staging(logic_hash, ""),
       params_ref(),
       night_ref(staging_reserve, test_night, c0),
     ],
     mint: from_asset(logic_hash, "staging", -1),
+    withdrawals: [Pair(Script(staging_auth_hash), 0)],
     redeemers: [Pair(Withdraw(Script(logic_hash)), as_data(Init))],
   }
 }
@@ -603,6 +627,87 @@ test d10_mint_with_burn_redeemer() fail {
 
 test d12b_init_staging_ok() {
   withdraw(init_staging_tx(), Init)
+}
+
+/// Init runs only under its track's governance (user decision, 12-09).
+test d12a_init_main_without_auth() fail {
+  withdraw(Transaction { ..init_main_tx(), withdrawals: [] }, Init)
+}
+
+test d12a_init_main_with_staging_auth() fail {
+  withdraw(
+    Transaction {
+      ..init_main_tx(),
+      withdrawals: [Pair(Script(staging_auth_hash), 0)],
+    },
+    Init,
+  )
+}
+
+test d12b_init_staging_without_auth() fail {
+  withdraw(Transaction { ..init_staging_tx(), withdrawals: [] }, Init)
+}
+
+/// The main track's governance does not authorize the staging track's Init.
+test d12b_init_staging_with_main_auth() fail {
+  withdraw(
+    Transaction {
+      ..init_staging_tx(),
+      withdrawals: [Pair(Script(auth_hash), 0)],
+    },
+    Init,
+  )
+}
+
+test d12b_init_staging_with_mitigation_auth_ok() {
+  let tx = init_staging_tx()
+  withdraw(
+    Transaction {
+      ..tx,
+      reference_inputs: [
+        two_stage_main(old_logic),
+        two_stage_staging(logic_hash, other_hash),
+        params_ref(),
+        night_ref(staging_reserve, test_night, c0),
+      ],
+      withdrawals: [
+        Pair(Script(staging_auth_hash), 0),
+        Pair(Script(other_hash), 0),
+      ],
+    },
+    Init,
+  )
+}
+
+test d12b_init_staging_without_mitigation_auth() fail {
+  let tx = init_staging_tx()
+  withdraw(
+    Transaction {
+      ..tx,
+      reference_inputs: [
+        two_stage_main(old_logic),
+        two_stage_staging(logic_hash, other_hash),
+        params_ref(),
+        night_ref(staging_reserve, test_night, c0),
+      ],
+    },
+    Init,
+  )
+}
+
+test d12b_init_staging_without_staging_utxo() fail {
+  let tx = init_staging_tx()
+  withdraw(
+    Transaction {
+      ..tx,
+      reference_inputs: [
+        two_stage_main(old_logic),
+        params_ref(),
+        night_ref(staging_reserve, test_night, c0),
+      ],
+    },
+    Init,
+  )
 }
 
 test d12b_init_staging_burn_ok() {
@@ -1429,6 +1534,15 @@ test d13_rule5_ics_staked() fail {
   )
 }
 
+/// The ICS output carries no reference script, as the state and NIGHT outputs.
+test d13_rule5_ics_reference_script() fail {
+  release_with(
+    state(reserve, s1),
+    night_utxo(reserve, night, c0 - d0),
+    Output { ..ics_out(ics, night, d0), reference_script: Some(other_hash) },
+  )
+}
+
 test d13_rule5_ics_without_inline_datum() fail {
   release_with(
     state(reserve, s1),
@@ -1763,6 +1877,67 @@ fn pause_tx(before: Bool, after: Bool) -> Transaction {
 
 test d14_pause_ok() {
   withdraw(pause_tx(False, True), Pause)
+}
+
+/// A Pause on the staging track, under the staging track's governance.
+fn pause_staging_tx(main: Input) -> Transaction {
+  Transaction {
+    ..placeholder,
+    inputs: [
+      input(
+        1,
+        state(staging_reserve, ReserveRewardState { ..s1, paused: False }),
+      ),
+    ],
+    outputs: [state(staging_reserve, ReserveRewardState { ..s1, paused: True })],
+    reference_inputs: [main, two_stage_staging(logic_hash, ""), params_ref()],
+    withdrawals: [Pair(Script(staging_auth_hash), 0)],
+  }
+}
+
+test d14_pause_staging_ok() {
+  withdraw(pause_staging_tx(two_stage_main(old_logic)), Pause)
+}
+
+test d14_pause_staging_with_main_auth() fail {
+  withdraw(
+    Transaction {
+      ..pause_staging_tx(two_stage_main(old_logic)),
+      withdrawals: [Pair(Script(auth_hash), 0)],
+    },
+    Pause,
+  )
+}
+
+/// The main track is frozen (its mitigation_auth cannot be withdrawn); the staging
+/// track's governance still pauses the staging track.
+test d14_pause_staging_while_main_frozen_ok() {
+  withdraw(
+    pause_staging_tx(
+      input(
+        90,
+        Output(
+          at(config.reserve_two_stage_hash),
+          from_lovelace(2_000_000)
+            |> add(config.reserve_two_stage_hash, "main", 1),
+          InlineDatum(UpgradeState(old_logic, "", auth_hash, other_hash, 0, 0)),
+          None,
+        ),
+      ),
+    ),
+    Pause,
+  )
+}
+
+/// On the main track the main governance pauses; the staging one does not.
+test d14_pause_main_with_staging_auth() fail {
+  withdraw(
+    Transaction {
+      ..pause_tx(False, True),
+      withdrawals: [Pair(Script(staging_auth_hash), 0)],
+    },
+    Pause,
+  )
 }
 
 test d14_pause_state_output_reference_script() fail {

@@ -185,11 +185,14 @@
   signatures: gov_signatures,
   notes: note[
     PR 406, Pause, upgrade, and freeze. Only `paused` changes; no reserve
-    NIGHT moves. The pause authority is the reserve two-stage main state's
-    `auth`, today main_gov_auth, together with its `mitigation_auth` once
-    that is set, as main's `validate_running` requires (user decision,
-    11-17). A main_gov_auth withdrawal needs both native-script mints, as
-    every governance change does. \
+    NIGHT moves. The pause authority is the governance of reserve_logic_v2's
+    track (user decision, 12-09): on the main track, drawn here, the reserve
+    two-stage main state's `auth`, today main_gov_auth, with its
+    `mitigation_auth` once that is set; on the staging track, the two-stage
+    staging state's `auth`, staging_gov_auth, with its `mitigation_auth`, read
+    from the staging UTxO among the reference inputs. Each runs through main's
+    `validate_running`. A main_gov_auth withdrawal needs both native-script
+    mints, as every governance change does. \
     Output order (user decision, 11-17): the contract checks that the state
     output is outputs[0]; no later output may sit at reserve_forever. \
     Inputs and reference inputs appear in no particular order.
@@ -237,9 +240,10 @@
   policy's whole mint is exactly −1 of that track's token: `"main"` when
   reserve_logic_v2 is the main `logic`, `"staging"` otherwise. So no other
   transaction can burn an init token, and a staging Init or Release cannot
-  burn `"main"`. The holder of the init tokens (the deployer) submits Init;
-  Init needs no main_gov_auth (user decision, 11-14), because Init writes a
-  fixed constant.
+  burn `"main"`. The holder of the init tokens (the deployer) submits Init,
+  and the governance of its track authorizes it, as it does a Pause (user
+  decision, 12-09): main_gov_auth with its `mitigation_auth` on the main
+  track, staging_gov_auth with its `mitigation_auth` on the staging track.
 ]
 
 #let txs = (
@@ -390,18 +394,32 @@
         funding,
         main_ref,
         night_ref("reserve_forever", "NIGHT"),
+        ..gov_refs("main_gov_threshold"),
       ),
       outputs: (
         state_out(init_out),
         (
           name: "Change",
           address: "deploying wallet",
-          value: (ada: "rest", "reserve_logic_v2 \"staging\"": [`s`]),
+          value: (
+            ada: "rest",
+            "reserve_logic_v2 \"staging\"": [`s`],
+            "tech-auth-witness": "1",
+            "council-auth-witness": "1",
+          ),
         ),
       ),
-      mint: ("reserve_logic_v2 \"main\" (BurnInitToken)": (qty: -1, variables: (:))),
-      withdraws: ([`reserve_logic_v2`: 0, `Init`], mitigation),
-      signatures: ([the deploying wallet's key],),
+      mint: (
+        "reserve_logic_v2 \"main\" (BurnInitToken)": (qty: -1, variables: (:)),
+        ..gov_mint,
+      ),
+      withdraws: (
+        [`reserve_logic_v2`: 0, `Init`],
+        mitigation,
+        [`main_gov_auth`: 0, redeemer unread],
+        [`ma`: 0, if `ma` $!=$ `#""`],
+      ),
+      signatures: ([the deploying wallet's key], ..gov_signatures),
       notes: note[
         PR 406, Backwards Compatibility: the migrated state. Init is its own
         redeemer (user decision, 11-13). On the main track (the main `logic`
@@ -433,7 +451,12 @@
           "Two-stage staging",
           "staging",
           reference: true,
-          ("logic": [`reserve_logic_v2`], "mitigation_logic": [`sml`]),
+          (
+            "logic": [`reserve_logic_v2`],
+            "mitigation_logic": [`sml`],
+            "auth": [`staging_gov_auth`],
+            "mitigation_auth": [`sma`],
+          ),
         ),
         (
           name: "Staging params",
@@ -443,18 +466,32 @@
           datum: ("ReserveStagingParams": ""),
         ),
         night_ref("reserve_staging_forever", "test NIGHT"),
+        ..gov_refs("staging_gov_threshold"),
       ),
       outputs: (
         state_out(init_out, forever: "reserve_staging_forever"),
         (
           name: "Change",
           address: "deploying wallet",
-          value: (ada: "rest", "reserve_logic_v2 \"main\"": "1"),
+          value: (
+            ada: "rest",
+            "reserve_logic_v2 \"main\"": "1",
+            "tech-auth-witness": "1",
+            "council-auth-witness": "1",
+          ),
         ),
       ),
-      mint: ("reserve_logic_v2 \"staging\" (BurnInitToken)": (qty: -1, variables: (:))),
-      withdraws: ([`reserve_logic_v2`: 0, `Init`], [`sml`: 0, if `sml` $!=$ `#""`]),
-      signatures: ([the deploying wallet's key],),
+      mint: (
+        "reserve_logic_v2 \"staging\" (BurnInitToken)": (qty: -1, variables: (:)),
+        ..gov_mint,
+      ),
+      withdraws: (
+        [`reserve_logic_v2`: 0, `Init`],
+        [`sml`: 0, if `sml` $!=$ `#""`],
+        [`staging_gov_auth`: 0, redeemer unread],
+        [`sma`: 0, if `sma` $!=$ `#""`],
+      ),
+      signatures: ([the deploying wallet's key], ..gov_signatures),
       notes: note[
         The same Init code as diagram 12a; only the token differs (user
         decision, 11-13). On the staging track (reserve_logic_v2 is staged,
@@ -524,7 +561,9 @@
         aiken.toml. The transaction spends one state input and one NIGHT
         input at reserve_forever. The NIGHT input holds only ADA and NIGHT
         (`cnight_policy`, `cnight_name`). The transaction spends no ICS UTxO,
-        so the ICS gains exactly `Δ`. \
+        so the ICS gains exactly `Δ`. None of the three outputs carries a
+        reference script: the ICS output as the state and NIGHT outputs (user
+        decision, 12-09). \
         Output order (user decision, 11-17): the contract checks the first
         three outputs by position: the ICS output, then the reserve NIGHT
         output, then the state output; change and any other outputs follow,

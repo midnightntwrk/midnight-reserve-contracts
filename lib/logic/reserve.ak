@@ -116,6 +116,53 @@ pub fn reserve_release(
 
       let on_main = builtin.un_b_data(main_logic) == own_hash
 
+      // The governance of this logic's track authorizes an Init, a Pause or an
+      // Unpause: the auth on the reserve two-stage main UTxO on the main track, on
+      // its staging UTxO on the staging track, each with its mitigation_auth once
+      // that is set (user decision, 12-09). Read only when one of them runs.
+      let track_authorized =
+        fn() {
+          if on_main {
+            validate_running(
+              builtin.un_b_data(main_auth),
+              builtin.un_b_data(main_mitigation_auth),
+              withdrawals,
+            )
+          } else {
+            let staging_nft =
+              as_data([Pair(two_stage_hash, [Pair("staging", 1)])])
+
+            expect InlineDatum(staging_datum) =
+              must_find(
+                reference_inputs,
+                fn(input) {
+                  let Output { address, value, .. } = input.output
+
+                  and {
+                    address.payment_credential == Script(two_stage_hash),
+                    {
+                      expect [_, ..nft] = value |> to_dict |> to_pairs
+
+                      as_data(nft) == staging_nft
+                    },
+                  }
+                },
+              ).output.datum
+
+            expect [_,
+              _,
+              staging_auth,
+              staging_mitigation_auth, ..] =
+              staging_datum |> builtin.un_list_data
+
+            validate_running(
+              builtin.un_b_data(staging_auth),
+              builtin.un_b_data(staging_mitigation_auth),
+              withdrawals,
+            )
+          }
+        }
+
       // Staging track: diagram 11's params.
       let forever, night_policy, destination <-
         fn(callback) {
@@ -247,7 +294,8 @@ pub fn reserve_release(
         state_out_lovelace >= state_in_lovelace,
         when action is {
           // Init ignores the state input's datum. It runs once per track
-          // because its init token is one-shot and Init burns it.
+          // because its init token is one-shot and Init burns it, and only under
+          // its track's governance.
           Init -> {
             expect Some(burned) = own_tokens
 
@@ -260,6 +308,7 @@ pub fn reserve_release(
               reserve_night(reference_inputs, forever_address, night_policy)
 
             and {
+              track_authorized(),
               ( burned |> to_pairs ) == [
                 Pair(
                   if on_main {
@@ -349,6 +398,7 @@ pub fn reserve_release(
               },
               // Rule 5, the ICS
               destination_out.address == Address(destination_cred, None),
+              destination_out.reference_script == None,
               as_data(destination_tokens) == as_data(
                 [Pair(night_policy, [Pair(config.cnight_name, release_delta)])],
               ),
@@ -386,14 +436,8 @@ pub fn reserve_release(
               ..
             } = state_datum
 
-            // The pause authority is the `auth` on the reserve two-stage main
-            // UTxO, with its `mitigation_auth` once that is set.
             and {
-              validate_running(
-                builtin.un_b_data(main_auth),
-                builtin.un_b_data(main_mitigation_auth),
-                withdrawals,
-              ),
+              track_authorized(),
               state_out.datum == InlineDatum(
                 ReserveRewardState {
                   curve_remaining_star,
