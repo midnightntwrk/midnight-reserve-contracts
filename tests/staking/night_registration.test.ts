@@ -171,77 +171,86 @@ describe("L4 budget", () => {
 
 /**
  * R1 (12-09): a node padded with empty key entries up to NODE_DATUM_MAX must not push a Create
- * that spends it as an anchor past the transaction's execution units. keys, signatures and
- * attributes are typed as Data, so no cast walks their entries. The three nodes of the vector at
- * NODE_DATUM_MAX hold as many empty `keys` entries as fit, two bytes each, and nothing in
- * `attributes`.
+ * that spends it as an anchor past the transaction's execution units (14M memory, 10B CPU).
+ * keys, signatures and attributes are typed as Data, so no cast walks their entries, and an
+ * anchor's output is matched by Data equality, not sized again. A padded node holds as many
+ * empty `keys` entries as fit in NODE_DATUM_MAX, two bytes each, and nothing in `attributes`.
+ * The vector's new node is an honest one at NODE_DATUM_MAX, with one long attribute.
  */
 describe("R1: padded anchors", () => {
-  it.effect(
-    "a CreateTwoAnchors whose three nodes are padded with empty keys fits the execution units",
-    () =>
-      Effect.gen(function* () {
-        const v = structuredClone(
-          vectors.vectors.find(
-            (v) =>
-              v.name === "create two anchors: three nodes at NODE_DATUM_MAX",
-          )!,
-        );
-        const max = Number(k.node_datum_max);
-        const padded = (n: Node): Node => {
-          if (!("Registration" in n)) return n;
-          const r = { ...n.Registration, attributes: [] };
-          const size = (count: number) =>
-            PlutusData.fromCore(
-              nodeDatum({
-                Registration: {
-                  ...r,
-                  prev_crch: "",
-                  prev_pool: "",
-                  keys: Array.from({ length: count }, () => ["", ""]),
-                },
-              }),
-            ).toCbor().length / 2;
-          // An empty entry is two bytes; the map's header grows by up to two bytes.
-          let count = Math.floor((max - size(0)) / 2) - 2;
-          while (size(count + 1) <= max) count++;
-          return {
-            Registration: {
-              ...r,
-              keys: Array.from({ length: count }, () => ["", ""]),
-            },
-          };
+  it.effect.each([
+    { name: "an honest new node between two padded anchors", padNew: false },
+    { name: "a padded new node between two padded anchors", padNew: true },
+  ])("a CreateTwoAnchors of $name fits the execution units", ({ padNew }) =>
+    Effect.gen(function* () {
+      const v = structuredClone(
+        vectors.vectors.find(
+          (v) => v.name === "create two anchors: three nodes at NODE_DATUM_MAX",
+        )!,
+      );
+      const max = Number(k.node_datum_max);
+      const padded = (n: Node): Node => {
+        if (!("Registration" in n)) return n;
+        const r = { ...n.Registration, attributes: [] };
+        const size = (count: number) =>
+          PlutusData.fromCore(
+            nodeDatum({
+              Registration: {
+                ...r,
+                prev_crch: "",
+                prev_pool: "",
+                keys: Array.from({ length: count }, () => ["", ""]),
+              },
+            }),
+          ).toCbor().length / 2;
+        // An empty entry is two bytes; the map's header grows by up to two bytes.
+        let count = Math.floor((max - size(0)) / 2) - 2;
+        while (size(count + 1) <= max) count++;
+        return {
+          Registration: {
+            ...r,
+            keys: Array.from({ length: count }, () => ["", ""]),
+          },
         };
-        v.tx.inputs = v.tx.inputs.map((i) =>
-          i.output.datum === null
-            ? i
-            : { ...i, output: { ...i.output, datum: padded(i.output.datum) } },
-        );
-        v.tx.outputs = v.tx.outputs.map((o) =>
-          o.datum === null ? o : { ...o, datum: padded(o.datum) },
-        );
-        expect(
-          v.tx.outputs.flatMap((o) =>
-            o.datum !== null && "Registration" in o.datum
-              ? [o.datum.Registration.keys.length]
-              : [],
-          ),
-        ).toSatisfy(
-          (counts: number[]) =>
-            counts.length === 3 && counts.every((c) => c > 1_500),
-        );
-        const results = yield* evaluate(
-          v.tx,
-          nodeDatum,
-          rename,
-          script,
-          action(ACTIONS, v.redeemer),
-        );
-        const memory = results.reduce(
-          (sum, r) => sum + r.initial_budget.mem - r.remaining_budget.mem,
-          0n,
-        );
-        expect(memory).toBeLessThanOrEqual(14_000_000n);
-      }),
+      };
+      v.tx.inputs = v.tx.inputs.map((i) =>
+        i.output.datum === null
+          ? i
+          : { ...i, output: { ...i.output, datum: padded(i.output.datum) } },
+      );
+      // outputs[0] is the new node, outputs[1] and [2] the anchors.
+      v.tx.outputs = v.tx.outputs.map((o, index) =>
+        o.datum === null || (index === 0 && !padNew)
+          ? o
+          : { ...o, datum: padded(o.datum) },
+      );
+      expect(
+        v.tx.outputs.flatMap((o) =>
+          o.datum !== null && "Registration" in o.datum
+            ? [o.datum.Registration.keys.length]
+            : [],
+        ),
+      ).toSatisfy(
+        (counts: number[]) =>
+          counts.length === 3 &&
+          counts.filter((c) => c > 1_500).length === (padNew ? 3 : 2),
+      );
+      const results = yield* evaluate(
+        v.tx,
+        nodeDatum,
+        rename,
+        script,
+        action(ACTIONS, v.redeemer),
+      );
+      const used = results.reduce(
+        (sum, r) => ({
+          mem: sum.mem + r.initial_budget.mem - r.remaining_budget.mem,
+          cpu: sum.cpu + r.initial_budget.cpu - r.remaining_budget.cpu,
+        }),
+        { mem: 0n, cpu: 0n },
+      );
+      expect(used.mem).toBeLessThanOrEqual(14_000_000n);
+      expect(used.cpu).toBeLessThanOrEqual(10_000_000_000n);
+    }),
   );
 });
