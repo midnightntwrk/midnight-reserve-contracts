@@ -37,8 +37,7 @@ import {
   TECH_WITNESS_ASSET,
 } from "./helpers/upgrade";
 
-// aiken.toml [config.default]: the seed UTxOs and the release constants.
-const INIT_SEED_TX = "00".repeat(30) + "0102";
+// aiken.toml [config.default]: the staging params seed UTxO and release constants.
 const PARAMS_SEED_TX = "00".repeat(30) + "0103";
 const INITIAL_RESERVE = 6_000_000_000_873_988n;
 const RELEASE_INTERVAL_MS = 21_600_000;
@@ -77,14 +76,6 @@ const [INIT, RELEASE, PAUSE, UNPAUSE] = (
   ["Init", "Release", "Pause", "Unpause"] as const
 ).map((action) => serialize(Contracts.ReserveAction, action));
 
-const [MINT_INIT_TOKENS, BURN_INIT_MINT_MARK] = (
-  ["MintInitTokens", "BurnInitMintMark"] as const
-).map((action) => serialize(Contracts.InitTokenAction, action));
-
-/** The mark Init mints onto the reserve NIGHT UTxO of each track. */
-const MARK_MAIN_HEX = toHex(new TextEncoder().encode("mark_main"));
-const MARK_STAGING_HEX = toHex(new TextEncoder().encode("mark_staging"));
-
 const reserveState = (
   curve_remaining_star: bigint,
   cumulative_released_star: bigint,
@@ -116,37 +107,26 @@ const utxo = (
     output,
   ]);
 
-const stateOutput = (forever: Script, datum: PlutusData) =>
-  TransactionOutput.fromCore({
-    address: PaymentAddress(
-      addressFromValidator(NetworkId.Testnet, forever).toBech32(),
-    ),
-    value: {
-      coins: 2_000_000n,
-      assets: new Map([[AssetId(forever.hash()), 1n]]),
-    },
-    datum: datum.toCore(),
-  });
-
-/** The reserve NIGHT UTxO once Init marks it: `qty` of `night` and the track's `mark`. */
-const nightOutput = (
+/** The single merged Reserve UTxO after Init: forever NFT, `qty` of `night`, and inline `datum`. */
+const reserveOutput = (
   forever: Script,
   night: AssetId,
   qty: bigint,
-  mark: string,
-) =>
-  TransactionOutput.fromCore({
+  datum: PlutusData,
+) => {
+  const assets = new Map<AssetId, bigint>([[AssetId(forever.hash()), 1n]]);
+  if (qty > 0n) assets.set(night, qty);
+  return TransactionOutput.fromCore({
     address: PaymentAddress(
       addressFromValidator(NetworkId.Testnet, forever).toBech32(),
     ),
     value: {
-      coins: 5_000_000n,
-      assets: new Map([
-        [night, qty],
-        [AssetId(logicV2.Script.hash() + mark), 1n],
-      ]),
+      coins: 7_000_000n,
+      assets,
     },
+    datum: datum.toCore(),
   });
+};
 
 /** A reserve two-stage UTxO holding `token`, naming `logic` as its logic and `auth`. */
 const twoStageUtxo = (
@@ -176,30 +156,15 @@ const twoStageUtxo = (
     ]).toCore(),
   });
 
-/** Diagram 10: register reserve_logic_v2's credential and mint the init tokens against the seed UTxO. */
-const deployLogicV2 = async (
+/** Diagram 10: register reserve_logic_v2's stake credential. */
+const registerLogicV2 = async (
   emulator: Emulator,
   blaze: Blaze<Provider, Wallet>,
-  wallet: PaymentAddress,
 ) => {
-  const seed = TransactionUnspentOutput.fromCore([
-    { index: 0, txId: TransactionId(INIT_SEED_TX) },
-    { address: wallet, value: { coins: 10_000_000n } },
-  ]);
-  emulator.addUtxo(seed);
   await emulator.expectValidTransaction(
     blaze,
     blaze
       .newTransaction()
-      .addInput(seed)
-      .addMint(
-        PolicyId(logicV2.Script.hash()),
-        new Map([
-          [AssetName(MAIN_TOKEN_HEX), 1n],
-          [AssetName(STAGING_TOKEN_HEX), 1n],
-        ]),
-        MINT_INIT_TOKENS,
-      )
       .addRegisterStake(
         Credential.fromCore({
           hash: Hash28ByteBase16(logicV2.Script.hash()),
@@ -207,19 +172,7 @@ const deployLogicV2 = async (
         }),
         constr(0n, []),
       )
-      .provideScript(logicV2.Script)
-      .addOutput(
-        TransactionOutput.fromCore({
-          address: wallet,
-          value: {
-            coins: 2_000_000n,
-            assets: new Map([
-              [AssetId(logicV2.Script.hash() + MAIN_TOKEN_HEX), 1n],
-              [AssetId(logicV2.Script.hash() + STAGING_TOKEN_HEX), 1n],
-            ]),
-          },
-        }),
-      ),
+      .provideScript(logicV2.Script),
   );
   expect(emulator.accounts.has(rewardAccount(logicV2.Script.hash()))).toBe(
     true,
@@ -227,7 +180,7 @@ const deployLogicV2 = async (
 };
 
 describe("reserve_logic_v2 on the main track", () => {
-  test("deploy (10), Init (12a), Release (13), Pause (14), Unpause (15), then the freeze (18, 19): Release runs, Pause and Unpause are refused", async () => {
+  test("register (10), Init (12a), Release (13), Pause (14), Unpause (15), then the freeze (18, 19): Release runs, Pause and Unpause are refused", async () => {
     const emulator = new Emulator([]);
 
     await emulator.as("deployer", async (blaze, addr) => {
@@ -271,7 +224,7 @@ describe("reserve_logic_v2 on the main track", () => {
       emulator.addUtxo(deployState);
       emulator.addUtxo(reserveNight);
 
-      await deployLogicV2(emulator, blaze, wallet);
+      await registerLogicV2(emulator, blaze);
 
       // main_gov_auth authorizes Init (12a), Pause (14) and Unpause (15).
       const techState: Contracts.VersionedMultisig = [
@@ -357,18 +310,9 @@ describe("reserve_logic_v2 on the main track", () => {
         return authorised;
       };
 
-      // Diagram 12a: Init, under main_gov_auth, burns "main", spends the
-      // reserve NIGHT and marks it with "mark_main", and writes initial_state()
-      // with the compiled initial reserve.
-      const tokens = findUtxoByToken(
-        await blaze.provider.getUnspentOutputs(addr),
-        logicV2.Script.hash(),
-        MAIN_TOKEN_HEX,
-      );
+      // Diagram 12a: Init, under main_gov_auth, merges the forever NFT and
+      // reserve NIGHT into one Reserve UTxO holding initial_state().
       const initialState = reserveState(INITIAL_RESERVE, 0n, 0n, false);
-      // The burn goes in after main_gov_auth's witness mints: Blaze 0.15.4 sets a
-      // mint redeemer's index when the mint is added and does not move it when a
-      // later mint sorts before its policy.
       await emulator.expectValidTransaction(
         blaze,
         withGovAuth(
@@ -376,60 +320,36 @@ describe("reserve_logic_v2 on the main track", () => {
             .newTransaction()
             .addInput(deployState, PlutusData.newInteger(0n))
             .addInput(reserveNight, PlutusData.newInteger(0n))
-            .addInput(tokens)
             .addReferenceInput(twoStageMain)
             .addWithdrawal(rewardAccount(logicV2.Script.hash()), 0n, INIT)
             .provideScript(reserveForever.Script)
             .provideScript(logicV2.Script)
-            .addOutput(stateOutput(reserveForever.Script, initialState))
             .addOutput(
-              nightOutput(
+              reserveOutput(
                 reserveForever.Script,
                 NIGHT,
                 INITIAL_RESERVE,
-                MARK_MAIN_HEX,
+                initialState,
               ),
-            )
-            .addOutput(
-              TransactionOutput.fromCore({
-                address: wallet,
-                value: {
-                  coins: 2_000_000n,
-                  assets: new Map([
-                    [AssetId(logicV2.Script.hash() + STAGING_TOKEN_HEX), 1n],
-                  ]),
-                },
-              }),
             ),
-        ).addMint(
-          PolicyId(logicV2.Script.hash()),
-          new Map([
-            [AssetName(MAIN_TOKEN_HEX), -1n],
-            [AssetName(MARK_MAIN_HEX), 1n],
-          ]),
-          BURN_INIT_MINT_MARK,
         ),
       );
-      const afterInit = findUtxoByToken(
-        await blaze.provider.getUnspentOutputs(reserveAddress),
-        reserveForever.Script.hash(),
-        "",
-      );
+      const stateUtxo = async () =>
+        findUtxoByToken(
+          await blaze.provider.getUnspentOutputs(reserveAddress),
+          reserveForever.Script.hash(),
+          "",
+        );
+      const afterInit = await stateUtxo();
       expect(PlutusData.fromCore(afterInit.toCore()[1].datum!).toCbor()).toBe(
         initialState.toCbor(),
       );
-      const markedNight = async () =>
-        findUtxoByToken(
-          await blaze.provider.getUnspentOutputs(reserveAddress),
-          logicV2.Script.hash(),
-          MARK_MAIN_HEX,
-        );
-      expect(
-        (await markedNight()).output().amount().multiasset()?.get(NIGHT),
-      ).toBe(INITIAL_RESERVE);
+      expect(afterInit.output().amount().multiasset()?.get(NIGHT)).toBe(
+        INITIAL_RESERVE,
+      );
 
       // Diagram 13: once the first interval has ended, release one interval
-      // to the ICS.
+      // to the ICS from the single merged Reserve UTxO.
       emulator.stepForwardToUnix(
         emulator.slotToUnix(emulator.clock.slot) + RELEASE_INTERVAL_MS,
       );
@@ -445,7 +365,6 @@ describe("reserve_logic_v2 on the main track", () => {
         blaze
           .newTransaction()
           .addInput(afterInit, PlutusData.newInteger(0n))
-          .addInput(await markedNight(), PlutusData.newInteger(0n))
           .addReferenceInput(twoStageMain)
           .addWithdrawal(rewardAccount(logicV2.Script.hash()), 0n, RELEASE)
           .provideScript(reserveForever.Script)
@@ -454,7 +373,7 @@ describe("reserve_logic_v2 on the main track", () => {
           .setValidUntil(
             Slot(from + Math.floor(1_800_000 / emulator.clock.slotLength)),
           )
-          // Diagram 13: ICS, reserve NIGHT, state, in this order.
+          // Diagram 13: ICS, then Reserve, in this order.
           .addOutput(
             TransactionOutput.fromCore({
               address: PaymentAddress(icsAddress.toBech32()),
@@ -463,31 +382,24 @@ describe("reserve_logic_v2 on the main track", () => {
             }),
           )
           .addOutput(
-            nightOutput(
+            reserveOutput(
               reserveForever.Script,
               NIGHT,
               INITIAL_RESERVE - delta,
-              MARK_MAIN_HEX,
+              released,
             ),
-          )
-          .addOutput(stateOutput(reserveForever.Script, released)),
+          ),
       );
       const ics = await blaze.provider.getUnspentOutputs(icsAddress);
       expect(
         ics.map((u) => u.output().amount().multiasset()?.get(NIGHT)),
       ).toEqual([delta]);
 
-      const stateUtxo = async () =>
-        findUtxoByToken(
-          await blaze.provider.getUnspentOutputs(reserveAddress),
-          reserveForever.Script.hash(),
-          "",
-        );
-
-      /** Diagrams 14 and 15: the state takes `next` under the two-stage `main`. */
+      /** Diagrams 14 and 15: the Reserve UTxO takes `next` under the two-stage `main`. */
       const pauseTx = async (
         main: TransactionUnspentOutput,
         action: PlutusData,
+        nightQty: bigint,
         next: PlutusData,
       ) =>
         withGovAuth(
@@ -498,7 +410,9 @@ describe("reserve_logic_v2 on the main track", () => {
             .addWithdrawal(rewardAccount(logicV2.Script.hash()), 0n, action)
             .provideScript(reserveForever.Script)
             .provideScript(logicV2.Script)
-            .addOutput(stateOutput(reserveForever.Script, next)),
+            .addOutput(
+              reserveOutput(reserveForever.Script, NIGHT, nightQty, next),
+            ),
         );
 
       for (const [action, paused] of [
@@ -513,7 +427,7 @@ describe("reserve_logic_v2 on the main track", () => {
         );
         await emulator.expectValidTransaction(
           blaze,
-          await pauseTx(twoStageMain, action, next),
+          await pauseTx(twoStageMain, action, INITIAL_RESERVE - delta, next),
         );
         expect(
           PlutusData.fromCore((await stateUtxo()).toCore()[1].datum!).toCbor(),
@@ -626,14 +540,12 @@ describe("reserve_logic_v2 on the main track", () => {
         BigInt(2 * RELEASE_INTERVAL_MS),
         false,
       );
-      const nightLeft = await markedNight();
       const second = emulator.clock.slot;
       await emulator.expectValidTransaction(
         blaze,
         blaze
           .newTransaction()
           .addInput(await stateUtxo(), PlutusData.newInteger(0n))
-          .addInput(nightLeft, PlutusData.newInteger(0n))
           .addReferenceInput(frozenMain)
           .addWithdrawal(rewardAccount(logicV2.Script.hash()), 0n, RELEASE)
           .provideScript(reserveForever.Script)
@@ -650,27 +562,20 @@ describe("reserve_logic_v2 on the main track", () => {
             }),
           )
           .addOutput(
-            nightOutput(
+            reserveOutput(
               reserveForever.Script,
               NIGHT,
               INITIAL_RESERVE - delta - delta2,
-              MARK_MAIN_HEX,
+              releasedTwice,
             ),
-          )
-          .addOutput(stateOutput(reserveForever.Script, releasedTwice)),
+          ),
       );
       expect(
         PlutusData.fromCore((await stateUtxo()).toCore()[1].datum!).toCbor(),
       ).toBe(releasedTwice.toCbor());
 
       // Pause and Unpause now need always_fails to run, and the ledger refuses
-      // both. With main_gov_auth alone, the builder cannot evaluate the
-      // transaction, so it goes to the ledger with a fixed budget, and the
-      // ledger names the reserve logic. With always_fails's withdrawal added,
-      // the builder evaluates it with main_gov_auth's code standing in for
-      // always_fails, so every other script passes, and the ledger, running
-      // the real always_fails, names always_fails. The ledger names one
-      // failing script and indexes withdrawals by credential.
+      // both.
       emulator.accounts.set(rewardAccount(alwaysFails.Script.hash()), {
         balance: 0n,
       });
@@ -707,9 +612,14 @@ describe("reserve_logic_v2 on the main track", () => {
         expect(
           (
             await ledgerError(
-              (await pauseTx(frozenMain, action, next)).useEvaluator(
-                fixedBudget,
-              ),
+              (
+                await pauseTx(
+                  frozenMain,
+                  action,
+                  INITIAL_RESERVE - delta - delta2,
+                  next,
+                )
+              ).useEvaluator(fixedBudget),
             )
           ).match(/(Spend|Mint|Withdraw)\[\d+\]/g),
         ).toEqual([
@@ -720,7 +630,14 @@ describe("reserve_logic_v2 on the main track", () => {
         expect(
           (
             await ledgerError(
-              (await pauseTx(frozenMain, action, next))
+              (
+                await pauseTx(
+                  frozenMain,
+                  action,
+                  INITIAL_RESERVE - delta - delta2,
+                  next,
+                )
+              )
                 .addWithdrawal(
                   rewardAccount(alwaysFails.Script.hash()),
                   0n,
@@ -825,7 +742,7 @@ describe("reserve_logic_v2 on the staging track", () => {
       emulator.addUtxo(deployState);
       emulator.addUtxo(stagingNight);
 
-      await deployLogicV2(emulator, blaze, wallet);
+      await registerLogicV2(emulator, blaze);
 
       // Diagram 11: reserve_staging_params mints its own NFT against its
       // seed UTxO.
@@ -870,13 +787,8 @@ describe("reserve_logic_v2 on the staging track", () => {
         "",
       );
 
-      // Diagram 12b: Init burns "staging" against reserve_staging_forever and
-      // marks the test NIGHT with "mark_staging".
-      const tokens = findUtxoByToken(
-        await blaze.provider.getUnspentOutputs(addr),
-        logicV2.Script.hash(),
-        STAGING_TOKEN_HEX,
-      );
+      // Diagram 12b: Init merges reserve_staging_forever's NFT and test NIGHT
+      // into one Reserve UTxO.
       const initialState = reserveState(INITIAL_RESERVE, 0n, 0n, false);
       await emulator.expectValidTransaction(
         blaze,
@@ -884,18 +796,9 @@ describe("reserve_logic_v2 on the staging track", () => {
           .newTransaction()
           .addInput(deployState, PlutusData.newInteger(0n))
           .addInput(stagingNight, PlutusData.newInteger(0n))
-          .addInput(tokens)
           .addReferenceInput(twoStageMain)
           .addReferenceInput(twoStageStaging)
           .addReferenceInput(params)
-          .addMint(
-            PolicyId(logicV2.Script.hash()),
-            new Map([
-              [AssetName(STAGING_TOKEN_HEX), -1n],
-              [AssetName(MARK_STAGING_HEX), 1n],
-            ]),
-            BURN_INIT_MINT_MARK,
-          )
           .addWithdrawal(rewardAccount(logicV2.Script.hash()), 0n, INIT)
           .addWithdrawal(
             rewardAccount(stagingAuth.Script.hash()),
@@ -905,25 +808,13 @@ describe("reserve_logic_v2 on the staging track", () => {
           .provideScript(stagingForever.Script)
           .provideScript(logicV2.Script)
           .provideScript(stagingAuth.Script)
-          .addOutput(stateOutput(stagingForever.Script, initialState))
           .addOutput(
-            nightOutput(
+            reserveOutput(
               stagingForever.Script,
               TEST_NIGHT,
               INITIAL_RESERVE,
-              MARK_STAGING_HEX,
+              initialState,
             ),
-          )
-          .addOutput(
-            TransactionOutput.fromCore({
-              address: wallet,
-              value: {
-                coins: 2_000_000n,
-                assets: new Map([
-                  [AssetId(logicV2.Script.hash() + MAIN_TOKEN_HEX), 1n],
-                ]),
-              },
-            }),
           ),
       );
       const afterInit = findUtxoByToken(
@@ -934,9 +825,12 @@ describe("reserve_logic_v2 on the staging track", () => {
       expect(PlutusData.fromCore(afterInit.toCore()[1].datum!).toCbor()).toBe(
         initialState.toCbor(),
       );
+      expect(afterInit.output().amount().multiasset()?.get(TEST_NIGHT)).toBe(
+        INITIAL_RESERVE,
+      );
 
-      // Diagram 13 on the staging track: test NIGHT from
-      // reserve_staging_forever to the test destination.
+      // Diagram 13 on the staging track: test NIGHT from the single merged
+      // reserve_staging_forever UTxO to the test destination.
       emulator.stepForwardToUnix(
         emulator.slotToUnix(emulator.clock.slot) + RELEASE_INTERVAL_MS,
       );
@@ -952,14 +846,6 @@ describe("reserve_logic_v2 on the staging track", () => {
         blaze
           .newTransaction()
           .addInput(afterInit, PlutusData.newInteger(0n))
-          .addInput(
-            findUtxoByToken(
-              await blaze.provider.getUnspentOutputs(stagingAddress),
-              logicV2.Script.hash(),
-              MARK_STAGING_HEX,
-            ),
-            PlutusData.newInteger(0n),
-          )
           .addReferenceInput(twoStageMain)
           .addReferenceInput(twoStageStaging)
           .addReferenceInput(params)
@@ -970,7 +856,7 @@ describe("reserve_logic_v2 on the staging track", () => {
           .setValidUntil(
             Slot(from + Math.floor(1_800_000 / emulator.clock.slotLength)),
           )
-          // Diagram 13: ICS, reserve NIGHT, state, in this order.
+          // Diagram 13: ICS, then Reserve, in this order.
           .addOutput(
             TransactionOutput.fromCore({
               address: PaymentAddress(destinationAddress.toBech32()),
@@ -982,14 +868,13 @@ describe("reserve_logic_v2 on the staging track", () => {
             }),
           )
           .addOutput(
-            nightOutput(
+            reserveOutput(
               stagingForever.Script,
               TEST_NIGHT,
               INITIAL_RESERVE - delta,
-              MARK_STAGING_HEX,
+              released,
             ),
-          )
-          .addOutput(stateOutput(stagingForever.Script, released)),
+          ),
       );
       const received =
         await blaze.provider.getUnspentOutputs(destinationAddress);
