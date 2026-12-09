@@ -201,7 +201,7 @@ Every spend of the reserve forever NFT or of the reserve's NIGHT runs `reserve_f
 - The burn (mint purpose, redeemer `BurnInitToken`, user decision, 11-17) passes only when the transaction's reserve_logic_v2 withdrawal carries redeemer `Init` and the policy's whole mint is exactly −1 of that track's token (`"main"` on the main track, `"staging"` on the staging track). No other transaction can burn an init token, so a staging-track transaction cannot burn `"main"`.
 - Output order (user decision, 11-17): the contract checks that the state output is outputs[0]; no later output may sit at the forever address.
 - Init spends the wallet UTxO from diagram 10 and burns its track's token. The other token stays in the deployer's change until its own Init burns it; the contract checks nothing about it (user decision, 11-17).
-- The holder of the init tokens (the deployer) submits Init; Init needs no main_gov_auth (user decision, 11-14).
+- The holder of the init tokens (the deployer) submits Init, and the governance of its track authorizes it (user decision, 12-09; it replaces the decision of 11-14 that Init needs none): on the main track the reserve two-stage main state's `auth` (main_gov_auth) and its `mitigation_auth` once set; on the staging track the two-stage staging state's `auth` (staging_gov_auth) and its `mitigation_auth`, read from the staging UTxO among the reference inputs. The init token still makes Init run once per track.
 
 ### 13. Release one interval to the ICS
 
@@ -216,14 +216,14 @@ Every spend of the reserve forever NFT or of the reserve's NIGHT runs `reserve_f
 - Rule 8: the reserve's ADA does not fall, and no reserve value reaches the submitter.
 - The transaction spends one NIGHT input (user review).
 - Output order (user decision, 11-17): the contract checks the first three outputs by position: the ICS output, then the reserve NIGHT output back at reserve_forever, then the state output. Change and any other outputs follow; none of them may sit at the ICS or at reserve_forever.
-- The state output, in every action, and the reserve NIGHT output carry no reference script (user decision, 11-21).
+- The state output, in every action, the reserve NIGHT output and the ICS output carry no reference script (user decisions, 11-21 and 12-09).
 
 ### 14. Pause releases
 
 ![Pause releases](svg/reserve-14-pause.svg)
 
 - Pause, upgrade, and freeze: a pause stops releases and changes nothing else.
-- The pause authority is the `auth` of the reserve two-stage main state (main_gov_auth), which needs the Technical Authority and Council multisigs, together with its `mitigation_auth` once that is set, as main's `validate_running` requires (user decision, 11-17).
+- The pause authority is the governance of reserve_logic_v2's track (user decision, 12-09), as for Init: on the main track the reserve two-stage main state's `auth` (main_gov_auth), which needs the Technical Authority and Council multisigs, with its `mitigation_auth` once that is set; on the staging track the two-stage staging state's `auth` (staging_gov_auth) with its `mitigation_auth`. Each runs through main's `validate_running`. A frozen main track (its `mitigation_auth` always_fails) leaves the staging track's pause to staging governance.
 - Output order (user decision, 11-17): the contract checks that the state output is outputs[0]; no later output may sit at the forever address.
 
 ### 15. Unpause releases
