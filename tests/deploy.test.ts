@@ -52,7 +52,7 @@ import {
 } from "../cli/deploy";
 import { parseSigners } from "../cli/input";
 import { Keys } from "../cli/keys";
-import { signAndSubmitProgram, writeTransactionFile } from "../cli/signing";
+import { signAndSubmitProgram, writeTransaction } from "../cli/signing";
 import type { PlanningContext } from "../cli/tx";
 import { deployScenario } from "./helpers/deploy-scenario";
 import { captureOutput } from "./helpers/output";
@@ -277,13 +277,13 @@ describe("every transaction of each file is accepted by the emulator ledger, in 
         for (const { file } of built) {
           const path = join(outputDir, `${file.description}.json`);
           yield* Effect.provide(
-            writeTransactionFile(
+            writeTransaction(
               path,
               Transaction.fromCbor(TxCBOR(HexBlob(file.cborHex))),
               false,
               file.description,
             ),
-            NodeServices.layer,
+            base.layer,
           );
           yield* submitted(base, path);
           expect(base.output.lines).toContain(
@@ -293,13 +293,14 @@ describe("every transaction of each file is accepted by the emulator ledger, in 
       }),
   );
 
-  it.live("deploy --components cnight-minting", () =>
+  it.live("deploy --components cnight-minting with custom --output-file", () =>
     Effect.gen(function* () {
       const base = yield* setup("emulator");
       const outputDir = mkdtempSync(join(tmp, "cnight-"));
       const built = yield* Effect.provide(
         deployProgram({
           ...deployInput(outputDir),
+          outputFile: "cnight-minting-deployment.json",
           components: Option.some(["cnight-minting"] as const),
         }),
         base.layer,
@@ -309,7 +310,7 @@ describe("every transaction of each file is accepted by the emulator ledger, in 
       ]);
       yield* submitted(
         base,
-        join(outputDir, "emulator", "deployment-transactions.json"),
+        join(outputDir, "emulator", "cnight-minting-deployment.json"),
       );
       expect(base.output.lines).toContain(
         `Confirmed: cnight-minting-deployment - ${built[0]?.file.txHash}`,

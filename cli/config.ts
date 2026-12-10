@@ -413,14 +413,22 @@ export const requiredSecret = (
   name: string,
 ): Effect.Effect<Redacted.Redacted<string>, ConfigError> =>
   Effect.flatMap(
-    Effect.orDie(Config.option(Config.Redacted(name))),
+    optionalSecret(name),
     Option.match({
       onNone: () => Effect.fail(envError(name, "required but not set")),
-      onSome: (secret) =>
-        Redacted.value(secret) === ""
-          ? Effect.fail(envError(name, "required but not set"))
-          : Effect.succeed(secret),
+      onSome: Effect.succeed,
     }),
+  );
+
+/** An optional secret environment variable, None when unset or empty, Redacted from the read on. */
+export const optionalSecret = (
+  name: string,
+): Effect.Effect<Option.Option<Redacted.Redacted<string>>> =>
+  Effect.orDie(
+    Effect.map(
+      Config.option(Config.Redacted(name)),
+      Option.filter((secret) => Redacted.value(secret) !== ""),
+    ),
   );
 
 /** The deployer's address on local and the emulator when DEPLOYER_ADDRESS is unset. */

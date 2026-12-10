@@ -33,13 +33,16 @@ import {
   STAGING_TOKEN_HEX,
 } from "../cli/governance/two-stage";
 import {
+  addressReport,
   checkEmbedding,
   checkPresence,
   checkUpgradeStates,
   CNIGHT_MINT_TRACK,
+  type ContractOnChainInfo,
   dustParticipantsProgram,
   dustUtxos,
   infoDisplayProgram,
+  infoSaveProgram,
   THRESHOLDS,
   tracksOf,
   verifyChecks,
@@ -492,7 +495,7 @@ describe("report command programs", () => {
   );
 
   it.live.each(["local", "emulator"] as const)(
-    "verifyProgram and dustParticipantsProgram refuse %s before touching Provider or the record",
+    "verifyProgram refuses %s (no deployed-scripts record) before touching Provider or the record",
     (environment) =>
       Effect.gen(function* () {
         const unusedProvider = Layer.succeed(Provider)({
@@ -515,16 +518,113 @@ describe("report command programs", () => {
           _tag: "ConfigError",
           key: "--network",
         });
-        const dustError = yield* Effect.flip(
-          Effect.provide(
-            dustParticipantsProgram({ network: environment, format: "table" }),
-            layer,
-          ),
-        );
-        expect(dustError).toMatchObject({
-          _tag: "ConfigError",
-          key: "--network",
-        });
       }),
   );
+
+  it.live(
+    "dustParticipantsProgram and infoSaveProgram refuse emulator before touching Provider",
+    () =>
+      Effect.gen(function* () {
+        const unusedProvider = Layer.succeed(Provider)({
+          parameters: Effect.die("Provider must not be called"),
+          unspentOutputs: () => Effect.die("Provider must not be called"),
+          evaluate: Option.none(),
+          submit: () => Effect.die("Provider must not be called"),
+          isConfirmed: () => Effect.die("Provider must not be called"),
+        });
+        const layer = Layer.mergeAll(
+          resolverLayer("emulator"),
+          unusedProvider,
+          captureOutput().layer,
+          NodeServices.layer,
+        );
+        expect(
+          yield* Effect.flip(
+            Effect.provide(
+              dustParticipantsProgram({ network: "emulator", format: "table" }),
+              layer,
+            ),
+          ),
+        ).toMatchObject({ _tag: "ConfigError", key: "--network" });
+        expect(
+          yield* Effect.flip(
+            Effect.provide(
+              infoSaveProgram({
+                network: "emulator",
+                useBuild: false,
+                component: "gov",
+                releaseDir: "/tmp/unused",
+              }),
+              layer,
+            ),
+          ),
+        ).toMatchObject({ _tag: "ConfigError", key: "--network" });
+      }),
+  );
+
+  it("addressReport renders distinct main and staging logic hashes for a two-stage contract", () => {
+    const scriptHash = "aa".repeat(28);
+    const mainLogic = "11".repeat(28);
+    const stagedLogic = "22".repeat(28);
+    const contract: ContractOnChainInfo = {
+      name: "Reserve Two Stage",
+      component: "reserve",
+      scriptHash,
+      address:
+        "addr_test1wqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq8v5l3n",
+      utxos: [
+        {
+          txHash: "ab".repeat(32),
+          outputIndex: 0,
+          lovelace: "2000000",
+          ada: "2.000000",
+          tokens: [
+            {
+              policyId: scriptHash,
+              assetName: MAIN_TOKEN_HEX,
+              assetNameUtf8: "main",
+              quantity: "1",
+            },
+          ],
+          inlineDatum: "00",
+        },
+        {
+          txHash: "ab".repeat(32),
+          outputIndex: 1,
+          lovelace: "2000000",
+          ada: "2.000000",
+          tokens: [
+            {
+              policyId: scriptHash,
+              assetName: STAGING_TOKEN_HEX,
+              assetNameUtf8: "staging",
+              quantity: "1",
+            },
+          ],
+          inlineDatum: "00",
+        },
+      ],
+      totalAda: "4.000000",
+      totalLovelace: "4000000",
+      nftTokenNames: ["main", "staging"],
+      upgradeState: {
+        logicHash: mainLogic,
+        mitigationLogicHash: "",
+        authHash: "33".repeat(28),
+        logicRound: 0,
+      },
+      stagingUpgradeState: {
+        logicHash: stagedLogic,
+        mitigationLogicHash: "",
+        authHash: "44".repeat(28),
+        logicRound: 1,
+      },
+    };
+    const md = addressReport("preview", [contract], "2026-12-10T00:00:00.000Z");
+    expect(md).toContain(`| **Active Logic Hash** | \`${mainLogic}\` |`);
+    expect(md).toContain(`| **Staged Logic Hash** | \`${stagedLogic}\` |`);
+    expect(md).toContain(
+      `UpgradeState[main](logic=${mainLogic.slice(0, 16)}...); UpgradeState[staging](logic=${stagedLogic.slice(0, 16)}...)`,
+    );
+  });
 });

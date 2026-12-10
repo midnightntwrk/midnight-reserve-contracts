@@ -150,15 +150,6 @@ export const writeDeploymentFile = (
 ): Effect.Effect<void, FileWriteError, FileSystem.FileSystem> =>
   writeJsonFile(path, file);
 
-/** Write one transaction file, creating its directory. */
-export const writeTransactionFile = (
-  path: string,
-  tx: Transaction,
-  signed: boolean,
-  description: string,
-): Effect.Effect<void, FileWriteError, FileSystem.FileSystem> =>
-  writeJsonFile(path, transactionFileOf(tx, signed, description));
-
 /** Write one transaction file, creating its directory, and print its path. */
 export const writeTransaction = (
   path: string,
@@ -167,7 +158,7 @@ export const writeTransaction = (
   description: string,
 ): Effect.Effect<void, FileWriteError, FileSystem.FileSystem | Output> =>
   Effect.gen(function* () {
-    yield* writeTransactionFile(path, tx, signed, description);
+    yield* writeJsonFile(path, transactionFileOf(tx, signed, description));
     yield* (yield* Output).log(`Transaction written to ${path}`);
   });
 

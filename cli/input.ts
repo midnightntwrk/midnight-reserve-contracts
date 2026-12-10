@@ -11,6 +11,7 @@ import {
   Brand,
   Effect,
   FileSystem,
+  Option,
   Result,
   Schema,
 } from "effect";
@@ -134,6 +135,16 @@ export const parseNameList =
         ? Result.succeed(known)
         : Result.fail(`no name given; valid: ${valid.join(", ")}`);
   };
+
+/** Comma-separated names from `valid`, or `"all"` alone (None, selecting the command's full default set). */
+export const parseComponentList =
+  <A extends string>(valid: readonly A[]) =>
+  (
+    text: string,
+  ): Result.Result<Option.Option<Arr.NonEmptyReadonlyArray<A>>, string> =>
+    text.trim() === "all"
+      ? Result.succeed(Option.none())
+      : Result.map(parseNameList(valid)(text), Option.some);
 
 /** A council or tech-auth member: payment key hash and sr25519 key, both lower-case hex. */
 export interface Signer {

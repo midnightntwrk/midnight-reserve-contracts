@@ -834,6 +834,7 @@ const thresholdOf = (
 export const deployProgram = (input: {
   readonly network: Environment;
   readonly outputDir: string;
+  readonly outputFile?: string | undefined;
   readonly techAuthThreshold: Option.Option<Threshold>;
   readonly councilThreshold: Option.Option<Threshold>;
   readonly councilStagingThreshold: Option.Option<Threshold>;
@@ -867,7 +868,7 @@ export const deployProgram = (input: {
       command: "deploy",
       network: input.network,
       outputDir: input.outputDir,
-      fileName: "deployment-transactions.json",
+      fileName: input.outputFile ?? "deployment-transactions.json",
       generated: (n) => `Generated ${n} deployment transactions`,
       saved: "Deployment scripts",
       steps: selected(
@@ -1002,6 +1003,7 @@ export const STAGING_STEPS: Record<StagingTrackComponent, Step> = {
 export const deployStagingTrackProgram = (input: {
   readonly network: Environment;
   readonly outputDir: string;
+  readonly outputFile?: string | undefined;
   readonly components: Option.Option<readonly StagingTrackComponent[]>;
 }) =>
   Effect.gen(function* () {
@@ -1014,7 +1016,8 @@ export const deployStagingTrackProgram = (input: {
       command: "deploy-staging-track",
       network,
       outputDir: input.outputDir,
-      fileName: "staging-track-deployment-transactions.json",
+      fileName:
+        input.outputFile ?? "staging-track-deployment-transactions.json",
       generated: (n) => `Generated ${n} staging track deployment transactions`,
       saved: "Staging forever scripts",
       steps: components.map((component) => STAGING_STEPS[component]),

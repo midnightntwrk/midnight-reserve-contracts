@@ -54,14 +54,26 @@ const scriptAddress = (networkId: NetworkId, scriptHash: string) =>
     }),
   );
 
-/** A report that reads the chain runs only on a public network; local and the emulator are refused. */
+/** A report that reads the chain runs on local or a public network; the emulator is refused. */
 export const requireOnChainNetwork = (environment: Environment) =>
+  environment === "emulator"
+    ? Effect.fail(
+        new ConfigError({
+          source: "env",
+          key: "--network",
+          reason: `Cannot query on-chain data for environment '${environment}'. Use local or a public network like preview, preprod, or mainnet.`,
+        }),
+      )
+    : Effect.void;
+
+/** verify checks the deployed-scripts record against the chain; local and the emulator keep no record. */
+export const requireRecordedNetwork = (environment: Environment) =>
   environment === "local" || environment === "emulator"
     ? Effect.fail(
         new ConfigError({
           source: "env",
           key: "--network",
-          reason: `Cannot query on-chain data for environment '${environment}'. Use a real network like preview, preprod, or mainnet.`,
+          reason: `Cannot verify environment '${environment}': it keeps no deployed-scripts record. Use a public network like preview, preprod, or mainnet.`,
         }),
       )
     : Effect.void;
@@ -232,15 +244,17 @@ interface UtxoInfo {
   readonly inlineDatum: string | null;
 }
 
-interface ContractOnChainInfo extends ContractInfo {
+/** On-chain state of a contract as written to info.json and rendered in address-report.md. */
+export interface ContractOnChainInfo extends ContractInfo {
   readonly utxos: readonly UtxoInfo[];
   readonly totalAda: string;
   readonly totalLovelace: string;
   readonly nftTokenNames: readonly string[];
   readonly upgradeState: UpgradeState | null;
+  readonly stagingUpgradeState: UpgradeState | null;
 }
 
-/** The contract with its unspent outputs, totals, NFT names and, for a two-stage contract, the main UpgradeState. */
+/** The contract with its unspent outputs, totals, NFT names and, for a two-stage contract, its main and staging UpgradeStates. */
 const enrichContract = (contract: ContractInfo, twoStage: boolean) =>
   Effect.gen(function* () {
     const provider = yield* Provider;
@@ -266,10 +280,24 @@ const enrichContract = (contract: ContractInfo, twoStage: boolean) =>
     const main = twoStage
       ? findMainUtxo(utxos, contract.scriptHash)
       : undefined;
+    const staging = twoStage
+      ? utxos.find(
+          (utxo) =>
+            utxo
+              .output()
+              .amount()
+              .multiasset()
+              ?.get(AssetId(contract.scriptHash + STAGING_TOKEN_HEX)) === 1n,
+        )
+      : undefined;
     const upgradeState =
       main?.output().datum()?.asInlineData() === undefined
         ? null
         : yield* upgradeStateAt(main);
+    const stagingUpgradeState =
+      staging?.output().datum()?.asInlineData() === undefined
+        ? null
+        : yield* upgradeStateAt(staging);
     const totalLovelace = utxos.reduce(
       (sum, utxo) => sum + utxo.output().amount().coin(),
       0n,
@@ -283,11 +311,12 @@ const enrichContract = (contract: ContractInfo, twoStage: boolean) =>
         u.tokens.flatMap((t) => (t.assetNameUtf8 ? [t.assetNameUtf8] : [])),
       ),
       upgradeState,
+      stagingUpgradeState,
     } satisfies ContractOnChainInfo;
   });
 
 /** The markdown address report of the main-track contracts. */
-const addressReport = (
+export const addressReport = (
   network: string,
   contracts: readonly ContractOnChainInfo[],
   generated: string,
@@ -329,16 +358,34 @@ const addressReport = (
           `| **Auth Hash** | \`${c.upgradeState.authHash}\` |`,
         );
       }
-      if (details) {
-        const datums = c.utxos.flatMap((u) =>
-          u.inlineDatum === null
-            ? []
-            : [
-                c.upgradeState
-                  ? `UpgradeState(logic=${c.upgradeState.logicHash.slice(0, 16)}...)`
-                  : `Inline datum present (${u.inlineDatum.length / 2} bytes)`,
-              ],
+      if (details && c.stagingUpgradeState) {
+        lines.push(
+          `| **Staged Logic Hash** | \`${c.stagingUpgradeState.logicHash}\` |`,
         );
+      }
+      if (details) {
+        const datums = c.utxos.flatMap((u) => {
+          if (u.inlineDatum === null) return [];
+          const hasMain = u.tokens.some(
+            (t) =>
+              t.policyId === c.scriptHash && t.assetName === MAIN_TOKEN_HEX,
+          );
+          const hasStaging = u.tokens.some(
+            (t) =>
+              t.policyId === c.scriptHash && t.assetName === STAGING_TOKEN_HEX,
+          );
+          if (hasMain && c.upgradeState) {
+            return [
+              `UpgradeState[main](logic=${c.upgradeState.logicHash.slice(0, 16)}...)`,
+            ];
+          }
+          if (hasStaging && c.stagingUpgradeState) {
+            return [
+              `UpgradeState[staging](logic=${c.stagingUpgradeState.logicHash.slice(0, 16)}...)`,
+            ];
+          }
+          return [`Inline datum present (${u.inlineDatum.length / 2} bytes)`];
+        });
         if (datums.length > 0) {
           lines.push(`| **Datum** | ${datums.join("; ")} |`);
         }
@@ -770,7 +817,7 @@ export const verifyChecks = (
 export const verifyProgram = (input: { readonly network: Environment }) =>
   Effect.gen(function* () {
     const { network } = input;
-    yield* requireOnChainNetwork(network);
+    yield* requireRecordedNetwork(network);
     const output = yield* Output;
     const provider = yield* Provider;
     const record = yield* (yield* ContractResolver).record;

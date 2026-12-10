@@ -1,4 +1,6 @@
 import {
+  AssetId,
+  PlutusData,
   type Transaction,
   TransactionId,
   TransactionInput,
@@ -7,16 +9,28 @@ import {
   Value,
 } from "@blaze-cardano/core";
 import { Emulator, EmulatorProvider } from "@blaze-cardano/emulator";
-import type { Unwrapped } from "@blaze-cardano/ogmios";
-import { Kupmios } from "@blaze-cardano/query";
 import { describe, expect, it } from "@effect/vitest";
-import { ConfigProvider, Effect, Layer } from "effect";
+import {
+  ConfigProvider,
+  Effect,
+  Layer,
+  Option,
+  Redacted,
+  Result,
+} from "effect";
 import { HttpClient, HttpClientResponse } from "effect/http";
-import { collateralAmong, Provider } from "../cli/chain";
+import {
+  collateralAmong,
+  type OgmiosClient,
+  parseHeaders,
+  parseJsonWithBigInt,
+  Provider,
+  serializeAdditionalUtxos,
+  stringifyJsonWithBigInt,
+} from "../cli/chain";
 import type { Environment, NetworkConfig } from "../cli/config";
-import { renderError } from "../cli/errors";
+import { ProviderError, renderError } from "../cli/errors";
 import { parseTxHash, parseTxIndex } from "../cli/input";
-import { Result } from "effect";
 
 it.live("a public network connects through Kupmios: KUPO_URL must be set", () =>
   Effect.gen(function* () {
@@ -70,6 +84,18 @@ const KUPO_POINTS = [
   { slot_no: 200, header_hash: "bb".repeat(32) },
 ] as const;
 
+/** Build a typed fake OgmiosClient from a method handler. */
+const fakeOgmios = (
+  url: string,
+  handle: (
+    method: string,
+    params: Record<string, unknown>,
+  ) => Effect.Effect<unknown, ProviderError>,
+): OgmiosClient => ({
+  url,
+  request: handle,
+});
+
 /**
  * Endpoints for `environment`: an Ogmios whose Shelley genesis is `genesis`
  * and whose chain holds the block `onOgmios`, and a Kupo whose checkpoints
@@ -82,18 +108,29 @@ const connect = (
   onOgmios: string = KUPO_POINTS[1].header_hash,
 ) => {
   const calls: string[] = [];
-  const ogmios = {
-    url: "ws://ogmios.invalid",
-    queryNetworkGenesisConfiguration: async () => {
+  const ogmios = fakeOgmios("ws://ogmios.invalid", (method, params) => {
+    if (method === "queryNetwork/genesisConfiguration") {
       calls.push("genesis");
-      return genesis;
-    },
-    findIntersection: async (points: { id: string }[]) => {
+      return Effect.succeed(genesis);
+    }
+    if (method === "findIntersection") {
       calls.push("findIntersection");
-      if (points.some((point) => point.id === onOgmios)) return {};
-      throw Object.assign(new Error("IntersectionNotFound"), { code: 1000 });
-    },
-  } as unknown as Unwrapped.Ogmios;
+      const points = (params.points ?? []) as { id: string }[];
+      if (points.some((point) => point.id === onOgmios)) {
+        return Effect.succeed({});
+      }
+      return Effect.fail(
+        new ProviderError({
+          op: method,
+          cause: Object.assign(new Error("IntersectionNotFound"), {
+            code: 1000,
+          }),
+          retryable: false,
+        }),
+      );
+    }
+    return Effect.die(`unexpected Ogmios method: ${method}`);
+  });
   const kupo = Layer.succeed(HttpClient.HttpClient)(
     HttpClient.make((request) => {
       calls.push(request.url);
@@ -113,7 +150,7 @@ const connect = (
       }),
     ),
     Layer.provide(
-      Provider.kupmios(environment, new Kupmios("http://kupo.invalid", ogmios)),
+      Provider.kupmios(environment, "http://kupo.invalid", ogmios),
       kupo,
     ),
   );
@@ -228,11 +265,11 @@ describe("the endpoints' chain must be --network's", () => {
     () =>
       Effect.gen(function* () {
         const urls: string[] = [];
-        const ogmios = {
-          url: "ws://ogmios.invalid",
-          queryNetworkGenesisConfiguration: async () => GENESIS.preview,
-          findIntersection: async () => ({}),
-        } as unknown as Unwrapped.Ogmios;
+        const ogmios = fakeOgmios("ws://ogmios.invalid", (method) =>
+          method === "queryNetwork/genesisConfiguration"
+            ? Effect.succeed(GENESIS.preview)
+            : Effect.succeed({}),
+        );
         const kupo = Layer.succeed(HttpClient.HttpClient)(
           HttpClient.make((request) => {
             urls.push(request.url);
@@ -247,14 +284,301 @@ describe("the endpoints' chain must be --network's", () => {
         yield* Effect.provide(
           Effect.flatMap(Provider, () => Effect.void),
           Layer.provide(
-            Provider.kupmios(
-              "preview",
-              new Kupmios("http://kupo.invalid///", ogmios),
-            ),
+            Provider.kupmios("preview", "http://kupo.invalid///", ogmios),
             kupo,
           ),
         );
         expect(urls).toEqual(["http://kupo.invalid/checkpoints"]);
+      }),
+  );
+});
+
+describe("Kupmios custom headers, confirmation, and bigint JSON", () => {
+  it.live(
+    "parseHeaders accepts a JSON string map and rejects invalid values without echoing secrets",
+    () =>
+      Effect.gen(function* () {
+        expect(yield* parseHeaders("KUPO_HEADERS", Option.none())).toEqual({});
+        expect(
+          yield* parseHeaders(
+            "KUPO_HEADERS",
+            Option.some(
+              Redacted.make('{"dmtr-api-key":"secret123","X-Test":"ok"}'),
+            ),
+          ),
+        ).toEqual({ "dmtr-api-key": "secret123", "X-Test": "ok" });
+
+        for (const bad of [
+          "not-json-secret-token",
+          '["secret-token"]',
+          '{"Authorization":123}',
+          '{"":"secret-token"}',
+        ]) {
+          const error = yield* Effect.flip(
+            parseHeaders("KUPO_HEADERS", Option.some(Redacted.make(bad))),
+          );
+          expect(error).toMatchObject({
+            _tag: "ConfigError",
+            key: "KUPO_HEADERS",
+          });
+          expect(renderError(error)).not.toContain("secret-token");
+        }
+      }),
+  );
+
+  it.live(
+    "Kupmios forwards custom headers, decodes > 2^53 asset quantities, resolves inline datums, and confirms via *@txId",
+    () =>
+      Effect.gen(function* () {
+        const address = yield* Effect.promise(() =>
+          new Emulator([]).addressOf("alice"),
+        );
+        const txHash = "ab".repeat(32);
+        const policyId = "11".repeat(28);
+        const datumHash = "22".repeat(32);
+        const inlineDatum = PlutusData.newInteger(42n);
+        const bigSupply = 24_000_000_000_000_001n;
+
+        const seenHeaders: Record<string, string | undefined>[] = [];
+        const seenUrls: string[] = [];
+
+        const ogmios = fakeOgmios("ws://ogmios.invalid", (method) =>
+          method === "queryNetwork/genesisConfiguration"
+            ? Effect.succeed(GENESIS.preview)
+            : Effect.succeed({}),
+        );
+
+        const kupo = Layer.succeed(HttpClient.HttpClient)(
+          HttpClient.make((request) => {
+            seenUrls.push(request.url);
+            seenHeaders.push({
+              auth: request.headers["authorization"],
+              dmtr: request.headers["dmtr-api-key"],
+            });
+            if (request.url.endsWith("/checkpoints")) {
+              return Effect.succeed(
+                HttpClientResponse.fromWeb(
+                  request,
+                  new Response(JSON.stringify(KUPO_POINTS), { status: 200 }),
+                ),
+              );
+            }
+            if (
+              request.url.includes(`/matches/${address.toBech32()}?unspent`)
+            ) {
+              // Raw JSON with an integer literal exceeding Number.MAX_SAFE_INTEGER.
+              const body = `[{"transaction_id":"${txHash}","output_index":1,"address":"${address.toBech32()}","value":{"coins":5000000,"assets":{"${policyId}.634e49474854":${bigSupply.toString()}}},"datum_hash":"${datumHash}","datum_type":"inline","script_hash":null}]`;
+              return Effect.succeed(
+                HttpClientResponse.fromWeb(
+                  request,
+                  new Response(body, { status: 200 }),
+                ),
+              );
+            }
+            if (request.url.endsWith(`/datums/${datumHash}`)) {
+              return Effect.succeed(
+                HttpClientResponse.fromWeb(
+                  request,
+                  new Response(
+                    JSON.stringify({ datum: inlineDatum.toCbor() }),
+                    {
+                      status: 200,
+                    },
+                  ),
+                ),
+              );
+            }
+            if (request.url.endsWith(`/matches/*@${txHash}`)) {
+              return Effect.succeed(
+                HttpClientResponse.fromWeb(
+                  request,
+                  new Response(
+                    JSON.stringify([
+                      { transaction_id: txHash, output_index: 2 },
+                    ]),
+                    { status: 200 },
+                  ),
+                ),
+              );
+            }
+            return Effect.die(`unexpected Kupo URL: ${request.url}`);
+          }),
+        );
+
+        const { utxos, confirmed } = yield* Effect.provide(
+          Effect.gen(function* () {
+            const provider = yield* Provider;
+            return {
+              utxos: yield* provider.unspentOutputs(address),
+              confirmed: yield* provider.isConfirmed(TransactionId(txHash)),
+            };
+          }),
+          Layer.provide(
+            Provider.kupmios("preview", "https://kupo.invalid", ogmios, {
+              kupoHeaders: {
+                Authorization: "Bearer top-secret-bearer",
+                "dmtr-api-key": "dmtr-secret-header",
+              },
+            }),
+            kupo,
+          ),
+        );
+
+        expect(confirmed).toBe(true);
+        expect(seenUrls).toContain(`https://kupo.invalid/matches/*@${txHash}`);
+        for (const h of seenHeaders) {
+          expect(h).toEqual({
+            auth: "Bearer top-secret-bearer",
+            dmtr: "dmtr-secret-header",
+          });
+        }
+        expect(utxos).toHaveLength(1);
+        const utxo = utxos[0]!;
+        expect(utxo.input().index()).toBe(1n);
+        expect(utxo.output().amount().coin()).toBe(5_000_000n);
+        expect(
+          utxo
+            .output()
+            .amount()
+            .multiasset()
+            ?.get(AssetId(`${policyId}634e49474854`)),
+        ).toBe(bigSupply);
+        expect(utxo.output().datum()?.asInlineData()?.toCbor()).toBe(
+          inlineDatum.toCbor(),
+        );
+      }),
+  );
+
+  it.live(
+    "stringifyJsonWithBigInt and parseJsonWithBigInt preserve > 2^53 integers in additionalUtxo",
+    () =>
+      Effect.gen(function* () {
+        const address = yield* Effect.promise(() =>
+          new Emulator([]).addressOf("alice"),
+        );
+        const huge = 24_000_000_000_000_001n;
+        const policyId = "aa".repeat(28);
+        const utxo = new TransactionUnspentOutput(
+          new TransactionInput(TransactionId("bb".repeat(32)), 0n),
+          new TransactionOutput(
+            address,
+            new Value(2_000_000n, new Map([[AssetId(`${policyId}01`), huge]])),
+          ),
+        );
+        const serialized = stringifyJsonWithBigInt(
+          serializeAdditionalUtxos([utxo]),
+        );
+        expect(serialized).toContain(`"01":${huge.toString()}`);
+        const roundTripped = parseJsonWithBigInt(serialized) as {
+          value: Record<string, Record<string, number | bigint>>;
+        }[];
+        expect(roundTripped[0]?.value[policyId]?.["01"]).toBe(huge);
+      }),
+  );
+
+  it.live(
+    "Kupmios decodes Ogmios protocolParameters and submits transactions through OgmiosClient",
+    () =>
+      Effect.gen(function* () {
+        const emulator = new Emulator([]);
+        yield* Effect.promise(() =>
+          emulator.register("alice", new Value(100_000_000n)),
+        );
+        const tx = yield* Effect.promise(() =>
+          emulator.as("alice", async (blaze, address) =>
+            blaze.signTransaction(
+              await blaze
+                .newTransaction()
+                .payLovelace(address, 5_000_000n)
+                .complete(),
+            ),
+          ),
+        );
+        const ogmios = fakeOgmios("ws://ogmios.invalid", (method, params) => {
+          if (method === "queryNetwork/genesisConfiguration") {
+            return Effect.succeed(GENESIS.preview);
+          }
+          if (method === "findIntersection") {
+            return Effect.succeed({});
+          }
+          if (method === "queryLedgerState/protocolParameters") {
+            return Effect.succeed({
+              minUtxoDepositCoefficient: 4310,
+              maxTransactionSize: { bytes: 16384 },
+              minFeeCoefficient: 44,
+              minFeeConstant: { ada: { lovelace: 155381 } },
+              maxBlockBodySize: { bytes: 90112 },
+              maxBlockHeaderSize: { bytes: 1100 },
+              stakeCredentialDeposit: { ada: { lovelace: 2000000 } },
+              stakePoolDeposit: { ada: { lovelace: 500000000 } },
+              stakePoolRetirementEpochBound: 18,
+              desiredNumberOfStakePools: 500,
+              stakePoolPledgeInfluence: "3/10",
+              monetaryExpansion: "3/1000",
+              treasuryExpansion: "1/5",
+              minStakePoolCost: { ada: { lovelace: 170000000 } },
+              version: { major: 10, minor: 0 },
+              maxValueSize: { bytes: 5000 },
+              collateralPercentage: 150,
+              maxCollateralInputs: 3,
+              plutusCostModels: { "plutus:v3": [1, 2, 3] },
+              scriptExecutionPrices: {
+                cpu: "721/10000000",
+                memory: "577/10000",
+              },
+              maxExecutionUnitsPerTransaction: {
+                cpu: 10000000000,
+                memory: 14000000,
+              },
+              maxExecutionUnitsPerBlock: {
+                cpu: 20000000000,
+                memory: 62000000,
+              },
+              minFeeReferenceScripts: {
+                base: 15,
+                range: 25600,
+                multiplier: 1.2,
+              },
+            });
+          }
+          if (method === "submitTransaction") {
+            expect(params).toEqual({ transaction: { cbor: tx.toCbor() } });
+            return Effect.succeed({ transaction: { id: tx.getId() } });
+          }
+          return Effect.die(`unexpected Ogmios method: ${method}`);
+        });
+        const kupo = Layer.succeed(HttpClient.HttpClient)(
+          HttpClient.make((request) =>
+            Effect.succeed(
+              HttpClientResponse.fromWeb(
+                request,
+                new Response(JSON.stringify(KUPO_POINTS), { status: 200 }),
+              ),
+            ),
+          ),
+        );
+        const { params, submitted } = yield* Effect.provide(
+          Effect.gen(function* () {
+            const provider = yield* Provider;
+            return {
+              params: yield* provider.parameters,
+              submitted: yield* provider.submit(tx),
+            };
+          }),
+          Layer.provide(
+            Provider.kupmios("preview", "https://kupo.invalid", ogmios),
+            kupo,
+          ),
+        );
+        expect(params.coinsPerUtxoByte).toBe(4310);
+        expect(params.prices.memory).toBeCloseTo(0.0577);
+        expect(params.costModels.get(2)).toEqual([1, 2, 3]);
+        expect(params.minFeeReferenceScripts).toEqual({
+          base: 15,
+          range: 25600,
+          multiplier: 1.2,
+        });
+        expect(submitted).toBe(tx.getId());
       }),
   );
 });
@@ -292,7 +616,7 @@ const readAddress = (provider: FailingReads) =>
 const statusError = (status: number) =>
   Object.assign(new Error(`request failed with status ${status}`), { status });
 
-describe("Provider reads through Blaze", () => {
+describe("Provider reads", () => {
   it.live("a 503 and a transport failure are retried", () =>
     Effect.gen(function* () {
       const provider = new FailingReads([
@@ -344,31 +668,57 @@ describe("Provider reads through Blaze", () => {
   );
 
   it.live(
-    "Kupmios secret endpoint URLs are scrubbed from ProviderError messages",
+    "Kupmios secret endpoint URLs and auth header values are scrubbed from ProviderError messages",
     () =>
       Effect.gen(function* () {
         const secretKupo = "https://dmtr_kupo_secret_key.preview.kupo.invalid";
         const secretOgmios =
           "wss://dmtr_ogmios_secret_key.preview.ogmios.invalid";
-        const ogmios = {
-          url: secretOgmios,
-          queryLedgerStateProtocolParameters: async () => {
-            throw Object.assign(
-              new Error(
-                `Kupo request ${secretKupo}/matches/x failed with status 401`,
+        const secretHeader = "Bearer super_secret_token_value";
+        const ogmios = fakeOgmios(secretOgmios, (method) => {
+          if (method === "queryNetwork/genesisConfiguration") {
+            return Effect.succeed(GENESIS.preview);
+          }
+          if (method === "findIntersection") {
+            return Effect.succeed({});
+          }
+          return Effect.fail(
+            new ProviderError({
+              op: "getParameters",
+              cause: new Error(
+                `Ogmios ${secretOgmios} rejected header ${secretHeader} near ${secretKupo}`,
               ),
-              { status: 401 },
-            );
-          },
-        } as unknown as Unwrapped.Ogmios;
+              retryable: false,
+              status: 401,
+              reason: "StatusCode",
+            }),
+          );
+        });
+        const kupo = Layer.succeed(HttpClient.HttpClient)(
+          HttpClient.make((request) =>
+            Effect.succeed(
+              HttpClientResponse.fromWeb(
+                request,
+                new Response(JSON.stringify(KUPO_POINTS), { status: 200 }),
+              ),
+            ),
+          ),
+        );
         const error = yield* Effect.flip(
           Effect.provide(
             Effect.flatMap(Provider, (p) => p.parameters),
-            Provider.over(new Kupmios(secretKupo, ogmios)),
+            Layer.provide(
+              Provider.kupmios("preview", secretKupo, ogmios, {
+                ogmiosHeaders: { Authorization: secretHeader },
+              }),
+              kupo,
+            ),
           ),
         );
         const rendered = renderError(error);
         expect(rendered).not.toContain("dmtr_kupo_secret_key");
+        expect(rendered).not.toContain("dmtr_ogmios_secret_key");
+        expect(rendered).not.toContain("super_secret_token_value");
         expect(rendered).toContain("<redacted>");
       }),
   );

@@ -1,21 +1,33 @@
 /**
  * The chain: the Provider service over Kupmios (Ogmios and Kupo) or an
  * emulator, with its named reads, submit and isConfirmed. ProviderConfig,
- * the endpoints it connects to, stays inside this module.
+ * the endpoints and optional auth headers it connects with, stays inside
+ * this module.
  */
 import {
-  type Address,
+  Address,
   addressFromValidator,
+  AssetId,
+  Datum,
+  DatumHash,
+  HexBlob,
+  NativeScript,
   type NetworkId,
+  PlutusData,
+  PlutusV1Script,
+  PlutusV2Script,
+  PlutusV3Script,
   type ProtocolParameters,
-  type Script,
+  Script,
   Transaction,
-  type TransactionId,
-  type TransactionUnspentOutput,
+  TransactionId,
+  TransactionInput,
+  TransactionOutput,
+  TransactionUnspentOutput,
+  Value,
 } from "@blaze-cardano/core";
 import { Emulator, EmulatorProvider } from "@blaze-cardano/emulator";
-import { Unwrapped } from "@blaze-cardano/ogmios";
-import { Kupmios, type Provider as BlazeProvider } from "@blaze-cardano/query";
+import type { Provider as BlazeProvider } from "@blaze-cardano/query";
 import {
   Context,
   Duration,
@@ -34,6 +46,7 @@ import {
   environmentOf,
   envError,
   type NetworkConfig,
+  optionalSecret,
   Profile,
   requiredSecret,
   reservedRefs,
@@ -60,21 +73,76 @@ export const PROVIDERS = ["emulator", "kupmios"] as const;
 /** The chain provider union, as `--provider` takes it. */
 export type ProviderType = (typeof PROVIDERS)[number];
 
-/** Drop trailing slashes so `${kupoUrl}/checkpoints` and Blaze's `${kupoUrl}/matches/...` never double-slash. */
+/** HTTP or WebSocket headers sent to a Kupo or Ogmios endpoint. */
+export type EndpointHeaders = Readonly<Record<string, string>>;
+
+/** A connected Ogmios v6 JSON-RPC client, over a WebSocket or a test double. */
+export interface OgmiosClient {
+  readonly url: string;
+  readonly request: (
+    method: string,
+    params: Record<string, unknown>,
+  ) => Effect.Effect<unknown, ProviderError>;
+}
+
+/** Drop trailing slashes so `${kupoUrl}/checkpoints` and `${kupoUrl}/matches/...` never double-slash. */
 const trimTrailingSlashes = (url: string) => url.replace(/\/+$/, "");
 
-/** The provider endpoints, read from the environment when asked; secret, because a hosted endpoint may carry its API key in the URL. */
+/** Parse an optional JSON object of string HTTP/WebSocket headers from a secret env var without echoing its value on failure. */
+export const parseHeaders = (
+  name: string,
+  secret: Option.Option<Redacted.Redacted<string>>,
+): Effect.Effect<EndpointHeaders, ConfigError> =>
+  Option.match(secret, {
+    onNone: () => Effect.succeed<EndpointHeaders>({}),
+    onSome: (redacted) => {
+      const invalid = envError(
+        name,
+        'expected a JSON object of non-empty header names to string values (e.g. \'{"Authorization":"Bearer ..."}\')',
+      );
+      const parsed = Option.liftThrowable(
+        () => JSON.parse(Redacted.value(redacted)) as unknown,
+      )();
+      if (
+        Option.isNone(parsed) ||
+        typeof parsed.value !== "object" ||
+        parsed.value === null ||
+        Array.isArray(parsed.value)
+      ) {
+        return Effect.fail(invalid);
+      }
+      const headers: Record<string, string> = {};
+      for (const [key, value] of Object.entries(parsed.value)) {
+        if (key.trim() === "" || typeof value !== "string") {
+          return Effect.fail(invalid);
+        }
+        headers[key] = value;
+      }
+      return Effect.succeed(headers);
+    },
+  });
+
+/** The provider endpoints and optional auth headers, read from the environment when asked; secret, because hosted endpoints or headers carry API keys. */
 const ProviderConfig = {
-  kupmios: Effect.all({
-    kupoUrl: requiredSecret("KUPO_URL"),
-    ogmiosUrl: requiredSecret("OGMIOS_URL"),
+  kupmios: Effect.gen(function* () {
+    const kupoUrl = yield* requiredSecret("KUPO_URL");
+    const ogmiosUrl = yield* requiredSecret("OGMIOS_URL");
+    const kupoHeaders = yield* parseHeaders(
+      "KUPO_HEADERS",
+      yield* optionalSecret("KUPO_HEADERS"),
+    );
+    const ogmiosHeaders = yield* parseHeaders(
+      "OGMIOS_HEADERS",
+      yield* optionalSecret("OGMIOS_HEADERS"),
+    );
+    return { kupoUrl, ogmiosUrl, kupoHeaders, ogmiosHeaders };
   }),
 };
 
 /** How long one provider call may take. */
 const PROVIDER_TIMEOUT = Duration.seconds(30);
 
-/** How long one address read may take, including Blaze's follow-up datum and script lookups per UTxO. */
+/** How long one address read may take, including follow-up datum and script lookups per UTxO. */
 const ADDRESS_READ_TIMEOUT = Duration.minutes(5);
 
 /** A call is tried this many times in all; a read's delay doubles from READ_RETRY_DELAY. */
@@ -145,7 +213,7 @@ const fieldOf = (value: unknown, field: string, kind: "number" | "string") =>
     ? (value as Record<string, unknown>)[field]
     : undefined;
 
-/** Extract a readable message from an Error, a ws ErrorEvent, or another thrown value. */
+/** Extract a readable message from an Error, a WebSocket ErrorEvent, or another thrown value. */
 const errorMessageOf = (cause: unknown): string => {
   if (cause instanceof Error) return cause.message;
   const direct = fieldOf(cause, "message", "string");
@@ -161,7 +229,7 @@ const errorMessageOf = (cause: unknown): string => {
   return String(cause);
 };
 
-/** Scrub secret endpoint URLs out of an error cause so hosted API keys never reach stderr or logs. */
+/** Scrub secret endpoint URLs and header values out of an error cause so hosted API keys never reach stderr or logs. */
 const sanitizeCause = (cause: unknown, secrets: readonly string[]): unknown => {
   const redact = (text: string) =>
     secrets.reduce(
@@ -185,12 +253,12 @@ const isSocketDisconnect = (message: string): boolean =>
   message.includes("WebSocket connection not open");
 
 /**
- * A Blaze provider failure as a ProviderError. An HTTP status (Blaze sets
- * `status` on the error) is retryable on 429 and 5xx; a transport failure
- * (a `code` on the error or its cause, or a closed Ogmios WebSocket) is
- * retryable; anything else is not. Secret URLs are redacted from the cause.
+ * A provider failure as a ProviderError. An HTTP status (`status` on the error)
+ * is retryable on 429 and 5xx; a transport failure (a `code` on the error or
+ * its cause, or a closed Ogmios WebSocket) is retryable; anything else is not.
+ * Secret URLs and header values are redacted from the cause.
  */
-const blazeFailure = (
+const providerFailure = (
   op: string,
   cause: unknown,
   secrets: readonly string[] = [],
@@ -237,19 +305,814 @@ const secretTokensOf = (url: string): readonly string[] => {
   ].filter((token) => token.length > 0);
 };
 
-/** The endpoint URLs a Kupmios holds, scrubbed from any error it throws. */
-const secretsOf = (provider: BlazeProvider): readonly string[] =>
-  provider instanceof Kupmios
-    ? [
-        ...secretTokensOf(provider.kupoUrl),
-        ...secretTokensOf(provider.ogmios.url),
-      ]
-    : [];
+/** Every secret string held by a Kupo + Ogmios connection: URLs, hosts, and auth header values. */
+const connectionSecrets = (
+  kupoUrl: string,
+  ogmiosUrl: string,
+  kupoHeaders: EndpointHeaders,
+  ogmiosHeaders: EndpointHeaders,
+): readonly string[] => [
+  ...secretTokensOf(kupoUrl),
+  ...secretTokensOf(ogmiosUrl),
+  ...Object.values(kupoHeaders).filter((value) => value.length > 0),
+  ...Object.values(ogmiosHeaders).filter((value) => value.length > 0),
+];
 
-/** The service over a connected Blaze provider; one connection for the run: the emulator keeps its ledger, Kupmios keeps one Ogmios socket. */
-const make = (provider: BlazeProvider) => {
-  const secrets = secretsOf(provider);
-  /** One call on the provider under `timeout`, retried by `retry`. */
+/** Serialize a JSON value while emitting bigints as exact JSON integers without Number precision loss. */
+export const stringifyJsonWithBigInt = (value: unknown): string => {
+  if (typeof value === "bigint") return value.toString();
+  if (Array.isArray(value)) {
+    return `[${value
+      .map((item) =>
+        item === undefined ? "null" : stringifyJsonWithBigInt(item),
+      )
+      .join(",")}]`;
+  }
+  if (typeof value === "object" && value !== null) {
+    const entries: string[] = [];
+    for (const [key, entry] of Object.entries(value)) {
+      if (entry !== undefined) {
+        entries.push(
+          `${JSON.stringify(key)}:${stringifyJsonWithBigInt(entry)}`,
+        );
+      }
+    }
+    return `{${entries.join(",")}}`;
+  }
+  return JSON.stringify(value);
+};
+
+/** Parse JSON while preserving integer literals outside JS safe-integer range as native bigints (e.g. Kupo token quantities > 2^53). */
+export const parseJsonWithBigInt = (text: string): unknown =>
+  JSON.parse(
+    text,
+    (_key: string, value: unknown, context?: { source?: string }) =>
+      typeof value === "number" &&
+      Number.isInteger(value) &&
+      !Number.isSafeInteger(value) &&
+      context?.source !== undefined &&
+      /^-?\d+$/.test(context.source)
+        ? BigInt(context.source)
+        : value,
+  );
+
+/** Decode a WebSocket frame payload to UTF-8 text. */
+const frameText = (data: unknown): string => {
+  if (typeof data === "string") return data;
+  if (data instanceof ArrayBuffer) {
+    return new TextDecoder().decode(new Uint8Array(data));
+  }
+  if (ArrayBuffer.isView(data)) {
+    return new TextDecoder().decode(
+      new Uint8Array(data.buffer, data.byteOffset, data.byteLength),
+    );
+  }
+  return String(data);
+};
+
+/**
+ * Open a scoped Ogmios v6 WebSocket JSON-RPC client with optional HTTP upgrade
+ * headers. Never writes to console.error; rejects pending requests on close;
+ * closes cleanly with a 5 s fallback when the layer scope ends.
+ */
+export const openOgmios = (
+  url: string,
+  headers: EndpointHeaders,
+  secrets: readonly string[],
+) =>
+  Effect.acquireRelease(
+    Effect.tryPromise({
+      try: () =>
+        new Promise<{
+          readonly ws: WebSocket;
+          readonly pending: Map<
+            string,
+            {
+              readonly resolve: (value: unknown) => void;
+              readonly reject: (reason: unknown) => void;
+            }
+          >;
+        }>((resolve, reject) => {
+          const pending = new Map<
+            string,
+            {
+              readonly resolve: (value: unknown) => void;
+              readonly reject: (reason: unknown) => void;
+            }
+          >();
+          const ws =
+            Object.keys(headers).length > 0
+              ? new WebSocket(url, { headers })
+              : new WebSocket(url);
+          let opened = false;
+
+          const rejectAll = (reason: Error) => {
+            for (const entry of pending.values()) entry.reject(reason);
+            pending.clear();
+          };
+
+          ws.onopen = () => {
+            opened = true;
+            resolve({ ws, pending });
+          };
+          ws.onmessage = (event) => {
+            const parsed = Option.liftThrowable(
+              () => JSON.parse(frameText(event.data)) as unknown,
+            )();
+            if (
+              Option.isNone(parsed) ||
+              typeof parsed.value !== "object" ||
+              parsed.value === null
+            ) {
+              return;
+            }
+            const msg = parsed.value as Record<string, unknown>;
+            const id = typeof msg.id === "string" ? msg.id : undefined;
+            if (id === undefined) return;
+            const waiter = pending.get(id);
+            if (waiter === undefined) return;
+            pending.delete(id);
+            if ("error" in msg && msg.error !== undefined) {
+              const err = msg.error;
+              const code = fieldOf(err, "code", "number");
+              const data =
+                typeof err === "object" && err !== null && "data" in err
+                  ? (err as Record<string, unknown>).data
+                  : undefined;
+              waiter.reject(
+                Object.assign(new Error(JSON.stringify(err)), {
+                  ...(code !== undefined ? { code } : {}),
+                  ...(data !== undefined ? { data } : {}),
+                }),
+              );
+            } else {
+              waiter.resolve(msg.result);
+            }
+          };
+          ws.onerror = (event) => {
+            if (!opened) {
+              reject(event);
+            } else {
+              rejectAll(new Error("WebSocket connection closed"));
+            }
+          };
+          ws.onclose = () => {
+            if (!opened) {
+              reject(new Error("WebSocket connection closed"));
+            } else {
+              rejectAll(new Error("WebSocket connection closed"));
+            }
+          };
+        }),
+      // A failed connect is final: the run keeps one connection, so a retry would see the same failure.
+      catch: (cause) =>
+        new ProviderError({
+          op: "Ogmios.new",
+          cause: sanitizeCause(cause, secrets),
+          retryable: false,
+        }),
+    }).pipe(timeoutAfter("Ogmios.new", PROVIDER_TIMEOUT)),
+    ({ ws }) =>
+      Effect.tryPromise(
+        () =>
+          new Promise<void>((resolve) => {
+            if (ws.readyState === WebSocket.CLOSED) {
+              resolve();
+              return;
+            }
+            ws.addEventListener("close", () => resolve(), { once: true });
+            ws.close();
+          }),
+      ).pipe(
+        Effect.orDie,
+        Effect.timeoutOrElse({
+          duration: Duration.seconds(5),
+          orElse: () => Effect.void,
+        }),
+      ),
+  ).pipe(
+    Effect.map(({ ws, pending }): OgmiosClient => ({
+      url,
+      request: (method, params) =>
+        Effect.tryPromise({
+          try: () =>
+            new Promise<unknown>((resolve, reject) => {
+              if (ws.readyState !== WebSocket.OPEN) {
+                reject(new Error("WebSocket connection not open"));
+                return;
+              }
+              const id = crypto.randomUUID();
+              pending.set(id, { resolve, reject });
+              ws.send(
+                stringifyJsonWithBigInt({
+                  jsonrpc: "2.0",
+                  method,
+                  params,
+                  id,
+                }),
+              );
+            }),
+          catch: (cause) => providerFailure(method, cause, secrets),
+        }).pipe(timeoutAfter(method, PROVIDER_TIMEOUT)),
+    })),
+  );
+
+/** A number or bigint quantity in a Kupo JSON response. */
+const JsonQuantity = Schema.Union([Schema.Number, Schema.BigInt]);
+
+/** One match returned by Kupo GET /matches/... */
+const KupoMatch = Schema.Struct({
+  transaction_id: Schema.String,
+  output_index: Schema.Number,
+  address: Schema.String,
+  value: Schema.Struct({
+    coins: JsonQuantity,
+    assets: Schema.Record(Schema.String, JsonQuantity),
+  }),
+  datum_hash: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  datum_type: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  script_hash: Schema.optionalKey(Schema.NullOr(Schema.String)),
+});
+
+const KupoMatches = Schema.Array(KupoMatch);
+
+const KupoDatum = Schema.Struct({
+  datum: Schema.NullOr(Schema.String),
+});
+
+const KupoScript = Schema.Struct({
+  language: Schema.String,
+  script: Schema.String,
+});
+
+/** Kupo's sample of its checkpoints, most recent first (GET /checkpoints). */
+const KupoCheckpoints = Schema.Array(
+  Schema.Struct({ slot_no: Schema.Number, header_hash: Schema.String }),
+);
+
+const OgmiosLovelace = Schema.Struct({
+  ada: Schema.Struct({ lovelace: JsonQuantity }),
+});
+
+const OgmiosBytes = Schema.Struct({ bytes: Schema.Number });
+
+const OgmiosProtocolParameters = Schema.Struct({
+  minUtxoDepositCoefficient: Schema.Number,
+  maxTransactionSize: Schema.optionalKey(OgmiosBytes),
+  minFeeCoefficient: Schema.Number,
+  minFeeConstant: OgmiosLovelace,
+  maxBlockBodySize: OgmiosBytes,
+  maxBlockHeaderSize: OgmiosBytes,
+  stakeCredentialDeposit: OgmiosLovelace,
+  stakePoolDeposit: Schema.optionalKey(Schema.NullOr(OgmiosLovelace)),
+  stakePoolRetirementEpochBound: Schema.Number,
+  desiredNumberOfStakePools: Schema.Number,
+  stakePoolPledgeInfluence: Schema.Union([Schema.String, Schema.Number]),
+  monetaryExpansion: Schema.Union([Schema.String, Schema.Number]),
+  treasuryExpansion: Schema.Union([Schema.String, Schema.Number]),
+  minStakePoolCost: OgmiosLovelace,
+  version: Schema.Struct({ major: Schema.Number, minor: Schema.Number }),
+  maxValueSize: Schema.optionalKey(OgmiosBytes),
+  collateralPercentage: Schema.optionalKey(Schema.Number),
+  maxCollateralInputs: Schema.optionalKey(Schema.Number),
+  plutusCostModels: Schema.optionalKey(
+    Schema.Record(Schema.String, Schema.Array(Schema.Number)),
+  ),
+  scriptExecutionPrices: Schema.Struct({
+    cpu: Schema.String,
+    memory: Schema.String,
+  }),
+  maxExecutionUnitsPerTransaction: Schema.Struct({
+    cpu: Schema.Number,
+    memory: Schema.Number,
+  }),
+  maxExecutionUnitsPerBlock: Schema.Struct({
+    cpu: Schema.Number,
+    memory: Schema.Number,
+  }),
+  minFeeReferenceScripts: Schema.optionalKey(
+    Schema.Struct({
+      base: Schema.Number,
+      range: Schema.Number,
+      multiplier: Schema.Number,
+    }),
+  ),
+});
+
+const OgmiosSubmitResult = Schema.Struct({
+  transaction: Schema.Struct({ id: Schema.String }),
+});
+
+const OgmiosEvalResult = Schema.Array(
+  Schema.Struct({
+    validator: Schema.Struct({
+      purpose: Schema.String,
+      index: Schema.Number,
+    }),
+    budget: Schema.Struct({
+      memory: Schema.Number,
+      cpu: Schema.Number,
+    }),
+  }),
+);
+
+const PLUTUS_VERSIONS = ["plutus:v1", "plutus:v2", "plutus:v3"] as const;
+
+const decodeError = (op: string, message: string) =>
+  new ProviderError({
+    op,
+    cause: new Error(message),
+    retryable: false,
+    reason: "Decode",
+  });
+
+const parseFraction = (
+  op: string,
+  fraction: string,
+): Effect.Effect<number, ProviderError> => {
+  const parts = fraction.split("/");
+  const numerator = Number(parts[0]);
+  const denominator = Number(parts[1]);
+  return parts.length === 2 &&
+    Number.isFinite(numerator) &&
+    Number.isFinite(denominator) &&
+    denominator !== 0
+    ? Effect.succeed(numerator / denominator)
+    : Effect.fail(decodeError(op, `invalid fraction '${fraction}'`));
+};
+
+/** Decode Ogmios's queryLedgerState/protocolParameters result into Blaze's ProtocolParameters. */
+const decodeProtocolParameters = (
+  raw: unknown,
+): Effect.Effect<ProtocolParameters, ProviderError> =>
+  Effect.gen(function* () {
+    const op = "getParameters";
+    const result = yield* Schema.decodeUnknownEffect(OgmiosProtocolParameters)(
+      raw,
+    ).pipe(
+      Effect.mapError((cause) =>
+        decodeError(op, `invalid Ogmios protocol parameters: ${cause.message}`),
+      ),
+    );
+    const costModels = new Map<number, number[]>();
+    PLUTUS_VERSIONS.forEach((version, index) => {
+      const model = result.plutusCostModels?.[version];
+      costModels.set(index, model !== undefined ? [...model] : []);
+    });
+    const stepsPrice = yield* parseFraction(
+      op,
+      result.scriptExecutionPrices.cpu,
+    );
+    const memoryPrice = yield* parseFraction(
+      op,
+      result.scriptExecutionPrices.memory,
+    );
+    return {
+      coinsPerUtxoByte: result.minUtxoDepositCoefficient,
+      maxTxSize: result.maxTransactionSize?.bytes ?? 0,
+      minFeeCoefficient: result.minFeeCoefficient,
+      minFeeConstant: Number(result.minFeeConstant.ada.lovelace),
+      maxBlockBodySize: result.maxBlockBodySize.bytes,
+      maxBlockHeaderSize: result.maxBlockHeaderSize.bytes,
+      stakeKeyDeposit: Number(result.stakeCredentialDeposit.ada.lovelace),
+      poolDeposit:
+        result.stakePoolDeposit != null
+          ? Number(result.stakePoolDeposit.ada.lovelace)
+          : null,
+      poolRetirementEpochBound: result.stakePoolRetirementEpochBound,
+      desiredNumberOfPools: result.desiredNumberOfStakePools,
+      poolInfluence: String(result.stakePoolPledgeInfluence),
+      monetaryExpansion: String(result.monetaryExpansion),
+      treasuryExpansion: String(result.treasuryExpansion),
+      minPoolCost: Number(result.minStakePoolCost.ada.lovelace),
+      protocolVersion: {
+        major: result.version.major,
+        minor: result.version.minor,
+      },
+      maxValueSize: result.maxValueSize?.bytes ?? 0,
+      collateralPercentage: result.collateralPercentage ?? 0,
+      maxCollateralInputs: result.maxCollateralInputs ?? 0,
+      costModels,
+      prices: { steps: stepsPrice, memory: memoryPrice },
+      maxExecutionUnitsPerTransaction: {
+        steps: result.maxExecutionUnitsPerTransaction.cpu,
+        memory: result.maxExecutionUnitsPerTransaction.memory,
+      },
+      maxExecutionUnitsPerBlock: {
+        steps: result.maxExecutionUnitsPerBlock.cpu,
+        memory: result.maxExecutionUnitsPerBlock.memory,
+      },
+      ...(result.minFeeReferenceScripts !== undefined
+        ? { minFeeReferenceScripts: result.minFeeReferenceScripts }
+        : {}),
+    };
+  });
+
+/** Serialize a Blaze Script reference for Ogmios evaluateTransaction additionalUtxo. */
+const serializeScriptRef = (scriptRef: Script) => {
+  const v1 = scriptRef.asPlutusV1();
+  if (v1 !== undefined) {
+    return { language: "plutus:v1" as const, cbor: v1.rawBytes() };
+  }
+  const v2 = scriptRef.asPlutusV2();
+  if (v2 !== undefined) {
+    return { language: "plutus:v2" as const, cbor: v2.rawBytes() };
+  }
+  const v3 = scriptRef.asPlutusV3();
+  if (v3 !== undefined) {
+    return { language: "plutus:v3" as const, cbor: v3.rawBytes() };
+  }
+  return { language: "native" as const, cbor: scriptRef.toCbor() };
+};
+
+/** Serialize Blaze UTxOs for Ogmios evaluateTransaction `additionalUtxo`, keeping native bigints for exact JSON serialization. */
+export const serializeAdditionalUtxos = (
+  utxos: readonly TransactionUnspentOutput[],
+) =>
+  utxos.map((utxo) => {
+    const out = utxo.output();
+    const value: Record<string, Record<string, bigint>> = {
+      ada: { lovelace: out.amount().coin() },
+    };
+    const multiasset = out.amount().multiasset();
+    if (multiasset !== undefined) {
+      for (const [assetId, quantity] of multiasset) {
+        const policyId = AssetId.getPolicyId(assetId);
+        const assetName = AssetId.getAssetName(assetId);
+        const policy = value[policyId] ?? {};
+        policy[assetName] = quantity;
+        value[policyId] = policy;
+      }
+    }
+    const datumHash = out.datum()?.asDataHash()?.toString();
+    const datum = out.datum()?.asInlineData()?.toCbor();
+    const scriptRef = out.scriptRef();
+    return {
+      transaction: { id: utxo.input().transactionId().toString() },
+      index: Number(utxo.input().index()),
+      address: out.address().toBech32(),
+      value,
+      ...(datumHash !== undefined ? { datumHash } : {}),
+      ...(datum !== undefined ? { datum } : {}),
+      ...(scriptRef !== undefined
+        ? { script: serializeScriptRef(scriptRef) }
+        : {}),
+    };
+  });
+
+/** Perform one GET against Kupo through Effect HttpClient with auth headers and secret-safe error mapping. */
+const kupoGet = (
+  client: HttpClient.HttpClient,
+  kupoUrl: string,
+  path: string,
+  headers: EndpointHeaders,
+  secrets: readonly string[],
+  op: string,
+  timeout: Duration.Duration = PROVIDER_TIMEOUT,
+): Effect.Effect<string, ProviderError> =>
+  Effect.gen(function* () {
+    const base = HttpClientRequest.get(
+      `${trimTrailingSlashes(kupoUrl)}${path}`,
+    );
+    const request =
+      Object.keys(headers).length > 0
+        ? HttpClientRequest.setHeaders(base, headers)
+        : base;
+    const response = yield* client.execute(request).pipe(
+      Effect.mapError(
+        (error) =>
+          new ProviderError({
+            op,
+            cause: sanitizeCause(
+              "cause" in error.reason && error.reason.cause !== undefined
+                ? error.reason.cause
+                : new Error(error.reason._tag),
+              secrets,
+            ),
+            retryable: error.reason._tag === "TransportError",
+            ...(error.reason._tag === "TransportError"
+              ? { reason: "Transport" as const }
+              : {}),
+          }),
+      ),
+      timeoutAfter(op, timeout),
+      Effect.provideService(HttpClient.TracerDisabledWhen, () => true),
+    );
+    if (response.status < 200 || response.status >= 300) {
+      return yield* new ProviderError({
+        op,
+        cause: new Error(`Kupo answered ${response.status}`),
+        retryable: retryableStatus(response.status),
+        status: response.status,
+        reason: "StatusCode",
+      });
+    }
+    return yield* response.text.pipe(
+      Effect.mapError((cause) =>
+        decodeError(
+          op,
+          `could not read Kupo response body: ${errorMessageOf(sanitizeCause(cause, secrets))}`,
+        ),
+      ),
+      timeoutAfter(op, timeout),
+    );
+  });
+
+/** Decode a Kupo JSON response body (preserving bigints) against `schema`. */
+const decodeKupoJson = <A>(
+  op: string,
+  text: string,
+  schema: Schema.Decoder<A>,
+): Effect.Effect<A, ProviderError> =>
+  Effect.try({
+    try: () => parseJsonWithBigInt(text),
+    catch: (cause) =>
+      decodeError(op, `invalid Kupo JSON: ${errorMessageOf(cause)}`),
+  }).pipe(
+    Effect.flatMap((parsed) =>
+      Schema.decodeUnknownEffect(schema)(parsed).pipe(
+        Effect.mapError((cause) =>
+          decodeError(op, `invalid Kupo response: ${cause.message}`),
+        ),
+      ),
+    ),
+  );
+
+/** Decode a Kupo script record into a Blaze Script. */
+const decodeKupoScript = (
+  op: string,
+  language: string,
+  script: string,
+): Effect.Effect<Script, ProviderError> =>
+  Effect.try({
+    try: () => {
+      const bytes = HexBlob(script);
+      switch (language) {
+        case "native":
+          return Script.newNativeScript(NativeScript.fromCbor(bytes));
+        case "plutus:v1":
+          return Script.newPlutusV1Script(new PlutusV1Script(bytes));
+        case "plutus:v2":
+          return Script.newPlutusV2Script(new PlutusV2Script(bytes));
+        case "plutus:v3":
+          return Script.newPlutusV3Script(new PlutusV3Script(bytes));
+        default:
+          return undefined;
+      }
+    },
+    catch: (cause) =>
+      decodeError(op, `invalid Kupo script CBOR: ${errorMessageOf(cause)}`),
+  }).pipe(
+    Effect.flatMap((decoded) =>
+      decoded === undefined
+        ? Effect.fail(
+            decodeError(op, `unsupported script language: ${language}`),
+          )
+        : Effect.succeed(decoded),
+    ),
+  );
+
+/** Build the Provider service over a Kupo HTTP endpoint and a connected Ogmios JSON-RPC client. */
+const makeKupmios = (
+  httpClient: HttpClient.HttpClient,
+  kupoUrl: string,
+  kupoHeaders: EndpointHeaders,
+  ogmios: OgmiosClient,
+  secrets: readonly string[],
+) => {
+  const ogmiosRequest = (method: string, params: Record<string, unknown>) =>
+    ogmios.request(method, params).pipe(
+      Effect.mapError(
+        (error) =>
+          new ProviderError({
+            op: error.op,
+            cause: sanitizeCause(error.cause, secrets),
+            retryable: error.retryable,
+            ...(error.status !== undefined ? { status: error.status } : {}),
+            ...(error.reason !== undefined ? { reason: error.reason } : {}),
+          }),
+      ),
+    );
+  const resolveDatum = (datumHash: string) =>
+    kupoGet(
+      httpClient,
+      kupoUrl,
+      `/datums/${datumHash}`,
+      kupoHeaders,
+      secrets,
+      "resolveDatum",
+    ).pipe(
+      Effect.flatMap((text) => decodeKupoJson("resolveDatum", text, KupoDatum)),
+      Effect.flatMap((result) => {
+        const cbor = result.datum;
+        return cbor === null
+          ? Effect.fail(
+              decodeError(
+                "resolveDatum",
+                `no datum found for datum hash: ${datumHash}`,
+              ),
+            )
+          : Effect.try({
+              try: () => PlutusData.fromCbor(HexBlob(cbor)),
+              catch: (cause) =>
+                decodeError(
+                  "resolveDatum",
+                  `invalid datum CBOR: ${errorMessageOf(cause)}`,
+                ),
+            });
+      }),
+    );
+
+  const resolveScript = (scriptHash: string) =>
+    kupoGet(
+      httpClient,
+      kupoUrl,
+      `/scripts/${scriptHash}`,
+      kupoHeaders,
+      secrets,
+      "resolveScript",
+    ).pipe(
+      Effect.flatMap((text) =>
+        decodeKupoJson("resolveScript", text, KupoScript),
+      ),
+      Effect.flatMap((result) =>
+        decodeKupoScript("resolveScript", result.language, result.script),
+      ),
+    );
+
+  const fetchUnspentMatches = (prefix: string, op: string) =>
+    Effect.gen(function* () {
+      const text = yield* kupoGet(
+        httpClient,
+        kupoUrl,
+        `/matches/${prefix}?unspent`,
+        kupoHeaders,
+        secrets,
+        op,
+      );
+      const matches = yield* decodeKupoJson(op, text, KupoMatches);
+      return yield* Effect.forEach(
+        matches,
+        (utxo) =>
+          Effect.gen(function* () {
+            const output = yield* Effect.try({
+              try: () => {
+                const address = Address.fromBech32(utxo.address);
+                const assets = new Map<AssetId, bigint>();
+                for (const [unit, qty] of Object.entries(utxo.value.assets)) {
+                  assets.set(AssetId(unit), BigInt(qty));
+                }
+                return new TransactionOutput(
+                  address,
+                  new Value(BigInt(utxo.value.coins), assets),
+                );
+              },
+              catch: (cause) =>
+                decodeError(
+                  op,
+                  `invalid Kupo UTxO output: ${errorMessageOf(cause)}`,
+                ),
+            });
+            if (utxo.datum_hash != null) {
+              const datum =
+                utxo.datum_type === "hash"
+                  ? Datum.newDataHash(DatumHash(utxo.datum_hash))
+                  : Datum.newInlineData(yield* resolveDatum(utxo.datum_hash));
+              output.setDatum(datum);
+            }
+            if (utxo.script_hash != null) {
+              output.setScriptRef(yield* resolveScript(utxo.script_hash));
+            }
+            return new TransactionUnspentOutput(
+              new TransactionInput(
+                TransactionId(utxo.transaction_id),
+                BigInt(utxo.output_index),
+              ),
+              output,
+            );
+          }),
+        { concurrency: "unbounded" },
+      );
+    });
+
+  return {
+    parameters: ogmiosRequest("queryLedgerState/protocolParameters", {}).pipe(
+      Effect.flatMap(decodeProtocolParameters),
+      retryRead(
+        "getParameters",
+        (error) => error.retryable && error.reason !== "Timeout",
+      ),
+    ),
+    unspentOutputs: (address: Address) =>
+      fetchUnspentMatches(address.toBech32(), "getUnspentOutputs").pipe(
+        timeoutAfter("getUnspentOutputs", ADDRESS_READ_TIMEOUT),
+        retryRead(
+          "getUnspentOutputs",
+          (error) => error.retryable && error.reason !== "Timeout",
+        ),
+      ),
+    evaluate: Option.some(
+      (tx: Transaction, known: readonly TransactionUnspentOutput[]) =>
+        Effect.gen(function* () {
+          const op = "evaluateTransaction";
+          const redeemers = tx.witnessSet().redeemers()?.values();
+          if (redeemers === undefined || redeemers.length === 0) {
+            return yield* new ProviderError({
+              op,
+              cause: new Error("Cannot evaluate without redeemers!"),
+              retryable: false,
+            });
+          }
+          // Skip inputs already on-ledger; only pass unsubmitted chained outputs as additionalUtxo.
+          const checks = yield* Effect.forEach(
+            known,
+            (utxo) =>
+              fetchUnspentMatches(
+                `${utxo.input().index()}@${utxo.input().transactionId()}`,
+                op,
+              ).pipe(
+                Effect.map((found) => ({ utxo, onLedger: found.length === 1 })),
+              ),
+            { concurrency: "unbounded" },
+          );
+          const additionalUtxo = serializeAdditionalUtxos(
+            checks
+              .filter((entry) => !entry.onLedger)
+              .map((entry) => entry.utxo),
+          );
+          const raw = yield* ogmiosRequest("evaluateTransaction", {
+            transaction: { cbor: tx.toCbor() },
+            additionalUtxo,
+          });
+          const evaluated = yield* Schema.decodeUnknownEffect(OgmiosEvalResult)(
+            raw,
+          ).pipe(
+            Effect.mapError((cause) =>
+              decodeError(
+                op,
+                `invalid Ogmios evaluation result: ${cause.message}`,
+              ),
+            ),
+          );
+          if (evaluated.length !== redeemers.length) {
+            return yield* decodeError(
+              op,
+              `Ogmios returned ${evaluated.length} redeemers for ${redeemers.length} expected`,
+            );
+          }
+        }).pipe(timeoutAfter("evaluateTransaction", PROVIDER_TIMEOUT)),
+    ),
+    submit: (tx: Transaction) =>
+      ogmiosRequest("submitTransaction", {
+        transaction: { cbor: tx.toCbor() },
+      }).pipe(
+        Effect.flatMap((raw) =>
+          Schema.decodeUnknownEffect(OgmiosSubmitResult)(raw).pipe(
+            Effect.mapError((cause) =>
+              decodeError(
+                "postTransactionToChain",
+                `invalid Ogmios submit result: ${cause.message}`,
+              ),
+            ),
+          ),
+        ),
+        Effect.map((result) => TransactionId(result.transaction.id)),
+        Effect.mapError((error) =>
+          error.op === "submitTransaction"
+            ? new ProviderError({
+                op: "postTransactionToChain",
+                cause: error.cause,
+                retryable: error.retryable,
+                ...(error.status !== undefined ? { status: error.status } : {}),
+                ...(error.reason !== undefined ? { reason: error.reason } : {}),
+              })
+            : error,
+        ),
+      ),
+    // Wildcard output index matches any indexed output of txId rather than assuming index 0.
+    isConfirmed: (txId: TransactionId) =>
+      kupoGet(
+        httpClient,
+        kupoUrl,
+        `/matches/*@${txId}`,
+        kupoHeaders,
+        secrets,
+        "awaitTransactionConfirmation",
+      ).pipe(
+        Effect.flatMap((text) =>
+          decodeKupoJson(
+            "awaitTransactionConfirmation",
+            text,
+            Schema.Array(Schema.Unknown),
+          ),
+        ),
+        Effect.map((matches) => matches.length > 0),
+      ),
+  };
+};
+
+/** Build the Provider service over a BlazeProvider (the emulator or a test double). */
+const makeBlaze = (provider: BlazeProvider) => {
   const call = <A>(
     op: string,
     run: (provider: BlazeProvider) => Promise<A>,
@@ -261,7 +1124,7 @@ const make = (provider: BlazeProvider) => {
     retry(
       Effect.tryPromise({
         try: () => run(provider),
-        catch: (cause) => blazeFailure(op, cause, secrets),
+        catch: (cause) => providerFailure(op, cause),
       }).pipe(timeoutAfter(op, timeout)),
     );
 
@@ -285,20 +1148,7 @@ const make = (provider: BlazeProvider) => {
           (error) => error.retryable && error.reason !== "Timeout",
         ),
       ),
-    evaluate:
-      provider instanceof Kupmios
-        ? Option.some(
-            (tx: Transaction, known: readonly TransactionUnspentOutput[]) =>
-              Effect.asVoid(
-                // A copy: Blaze writes Ogmios's budgets into the redeemers it evaluates.
-                call("evaluateTransaction", (p) =>
-                  p.evaluateTransaction(Transaction.fromCbor(tx.toCbor()), [
-                    ...known,
-                  ]),
-                ),
-              ),
-          )
-        : Option.none(),
+    evaluate: Option.none(),
     submit: (tx: Transaction) =>
       call("postTransactionToChain", (p) => p.postTransactionToChain(tx)),
     isConfirmed: (txId: TransactionId) =>
@@ -342,10 +1192,12 @@ type Chain = {
 const describeChain = (chain: Chain) =>
   `networkMagic ${chain.networkMagic}, ${chain.network}, ${chain.startTime === undefined ? "any start" : `started ${chain.startTime}`}`;
 
-/** Kupo's sample of its checkpoints, most recent first (GET /checkpoints). */
-const KupoCheckpoints = Schema.Array(
-  Schema.Struct({ slot_no: Schema.Number, header_hash: Schema.String }),
-);
+const OgmiosShelleyGenesis = Schema.Struct({
+  era: Schema.Literal("shelley"),
+  networkMagic: Schema.Number,
+  network: Schema.String,
+  startTime: Schema.String,
+});
 
 /** How many of Kupo's most recent checkpoints Ogmios is asked for: any one on its chain proves the two share it, while the newest may not have reached Ogmios's node yet. */
 const KUPO_POINTS = 10;
@@ -357,26 +1209,28 @@ const KUPO_POINTS = 10;
  * checkpoints must lie on Ogmios's chain. The hostnames and the address
  * network tag prove nothing.
  */
-const verifyChain = (environment: Environment, kupmios: Kupmios) =>
+const verifyChain = (
+  environment: Environment,
+  kupoUrl: string,
+  kupoHeaders: EndpointHeaders,
+  ogmios: OgmiosClient,
+  secrets: readonly string[],
+) =>
   Effect.gen(function* () {
-    const secrets = secretsOf(kupmios);
-    const ogmios = <A>(op: string, run: () => Promise<A>) =>
-      Effect.tryPromise({
-        try: run,
-        catch: (cause) => blazeFailure(op, cause, secrets),
-      }).pipe(timeoutAfter(op, PROVIDER_TIMEOUT));
-
-    const genesis = yield* ogmios("queryNetwork/genesisConfiguration", () =>
-      kupmios.ogmios.queryNetworkGenesisConfiguration({ era: "shelley" }),
+    const rawGenesis = yield* ogmios.request(
+      "queryNetwork/genesisConfiguration",
+      { era: "shelley" },
     );
-    if (!("era" in genesis) || genesis.era !== "shelley") {
-      return yield* new ProviderError({
-        op: "queryNetwork/genesisConfiguration",
-        cause: new Error("Ogmios answered no Shelley genesis"),
-        retryable: false,
-        reason: "Decode",
-      });
-    }
+    const genesis = yield* Schema.decodeUnknownEffect(OgmiosShelleyGenesis)(
+      rawGenesis,
+    ).pipe(
+      Effect.mapError(() =>
+        decodeError(
+          "queryNetwork/genesisConfiguration",
+          "Ogmios answered no Shelley genesis",
+        ),
+      ),
+    );
     const actual: Chain = genesis;
     const expected: Chain =
       environment === "mainnet" ||
@@ -396,52 +1250,22 @@ const verifyChain = (environment: Environment, kupmios: Kupmios) =>
       );
     }
 
-    // One GET; the request, with any key in its URL, stays out of every error.
     const op = "GET /checkpoints";
     const client = yield* HttpClient.HttpClient;
-    const response = yield* client
-      .execute(
-        HttpClientRequest.get(
-          `${trimTrailingSlashes(kupmios.kupoUrl)}/checkpoints`,
+    const text = yield* kupoGet(
+      client,
+      kupoUrl,
+      "/checkpoints",
+      kupoHeaders,
+      secrets,
+      op,
+    );
+    const checkpoints = yield* decodeKupoJson(op, text, KupoCheckpoints).pipe(
+      Effect.mapError((error) =>
+        decodeError(
+          op,
+          `invalid Kupo checkpoints: ${errorMessageOf(error.cause)}`,
         ),
-      )
-      .pipe(
-        Effect.mapError(
-          (error) =>
-            new ProviderError({
-              op,
-              cause:
-                "cause" in error.reason && error.reason.cause !== undefined
-                  ? error.reason.cause
-                  : new Error(error.reason._tag),
-              retryable: error.reason._tag === "TransportError",
-              ...(error.reason._tag === "TransportError"
-                ? { reason: "Transport" as const }
-                : {}),
-            }),
-        ),
-        timeoutAfter(op, PROVIDER_TIMEOUT),
-        Effect.provideService(HttpClient.TracerDisabledWhen, () => true),
-      );
-    if (response.status < 200 || response.status >= 300) {
-      return yield* new ProviderError({
-        op,
-        cause: new Error(`Kupo answered ${response.status}`),
-        retryable: retryableStatus(response.status),
-        status: response.status,
-        reason: "StatusCode",
-      });
-    }
-    const checkpoints = yield* response.json.pipe(
-      Effect.flatMap(Schema.decodeUnknownEffect(KupoCheckpoints)),
-      Effect.mapError(
-        (cause) =>
-          new ProviderError({
-            op,
-            cause: new Error(`invalid Kupo checkpoints: ${cause.message}`),
-            retryable: false,
-            reason: "Decode",
-          }),
       ),
     );
     if (checkpoints.length === 0) {
@@ -451,23 +1275,23 @@ const verifyChain = (environment: Environment, kupmios: Kupmios) =>
         retryable: false,
       });
     }
-    yield* ogmios("findIntersection", () =>
-      kupmios.ogmios.findIntersection(
-        checkpoints
+    yield* ogmios
+      .request("findIntersection", {
+        points: checkpoints
           .slice(0, KUPO_POINTS)
           .map((point) => ({ slot: point.slot_no, id: point.header_hash })),
-      ),
-    ).pipe(
-      // 1000 is Ogmios's IntersectionNotFound: none of the points is on its chain.
-      Effect.catchIf(
-        (error) => fieldOf(error.cause, "code", "number") === 1000,
-        () =>
-          envError(
-            "KUPO_URL",
-            `none of Kupo's ${Math.min(checkpoints.length, KUPO_POINTS)} most recent checkpoints is on the chain of OGMIOS_URL`,
-          ),
-      ),
-    );
+      })
+      .pipe(
+        // 1000 is Ogmios's IntersectionNotFound: none of the points is on its chain.
+        Effect.catchIf(
+          (error) => fieldOf(error.cause, "code", "number") === 1000,
+          () =>
+            envError(
+              "KUPO_URL",
+              `none of Kupo's ${Math.min(checkpoints.length, KUPO_POINTS)} most recent checkpoints is on the chain of OGMIOS_URL`,
+            ),
+        ),
+      );
   });
 
 /** The chain, through named operations only. Every call fails with a ProviderError (`retryable` per its failure) or a ConfigError for missing or refused credentials. */
@@ -517,48 +1341,80 @@ export class Provider extends Context.Service<
         const type =
           providerType ?? (environment === "emulator" ? "emulator" : "kupmios");
         if (type === "emulator") {
-          return make(new EmulatorProvider(new Emulator([])));
+          return makeBlaze(new EmulatorProvider(new Emulator([])));
         }
-        const { kupoUrl, ogmiosUrl } = yield* ProviderConfig.kupmios;
+        const { kupoUrl, ogmiosUrl, kupoHeaders, ogmiosHeaders } =
+          yield* ProviderConfig.kupmios;
         const rawOgmiosUrl = Redacted.value(ogmiosUrl);
         const normalizedKupoUrl = trimTrailingSlashes(Redacted.value(kupoUrl));
-        const ogmios = yield* Effect.acquireRelease(
-          Effect.tryPromise({
-            try: () => Unwrapped.Ogmios.new(rawOgmiosUrl),
-            // A failed connect is final: the run keeps one connection, so a retry would see the same failure.
-            catch: (cause) =>
-              new ProviderError({
-                op: "Ogmios.new",
-                cause: sanitizeCause(cause, secretTokensOf(rawOgmiosUrl)),
-                retryable: false,
-              }),
-          }).pipe(timeoutAfter("Ogmios.new", PROVIDER_TIMEOUT)),
-          // kill() closes the socket and resolves on its close event. An Ogmios that never answers the close frame leaves ws's 30 s close timer running, which keeps the process alive, so after 5 s the socket is terminated.
-          (client) =>
-            Effect.tryPromise(() => client.kill()).pipe(
-              Effect.orDie,
-              Effect.timeoutOrElse({
-                duration: Duration.seconds(5),
-                orElse: () => Effect.sync(() => client.connect().terminate()),
-              }),
-            ),
+        const secrets = connectionSecrets(
+          normalizedKupoUrl,
+          rawOgmiosUrl,
+          kupoHeaders,
+          ogmiosHeaders,
         );
-        const kupmios = new Kupmios(normalizedKupoUrl, ogmios);
-        yield* verifyChain(environment, kupmios);
-        return make(kupmios);
+        const ogmios = yield* openOgmios(rawOgmiosUrl, ogmiosHeaders, secrets);
+        yield* verifyChain(
+          environment,
+          normalizedKupoUrl,
+          kupoHeaders,
+          ogmios,
+          secrets,
+        );
+        const httpClient = yield* HttpClient.HttpClient;
+        return makeKupmios(
+          httpClient,
+          normalizedKupoUrl,
+          kupoHeaders,
+          ogmios,
+          secrets,
+        );
       }),
     );
 
-  /** The service over a Kupmios that `verifyChain` accepts for `environment`; tests pass one over a fake Ogmios. */
-  static readonly kupmios = (environment: Environment, kupmios: Kupmios) =>
+  /** The service over a Kupo URL and OgmiosClient that `verifyChain` accepts for `environment`; tests pass a fake OgmiosClient and HttpClient. */
+  static readonly kupmios = (
+    environment: Environment,
+    kupoUrl: string,
+    ogmios: OgmiosClient,
+    options?: {
+      readonly kupoHeaders?: EndpointHeaders;
+      readonly ogmiosHeaders?: EndpointHeaders;
+    },
+  ) =>
     Layer.effect(
       this,
-      Effect.as(verifyChain(environment, kupmios), make(kupmios)),
+      Effect.gen(function* () {
+        const normalizedKupoUrl = trimTrailingSlashes(kupoUrl);
+        const kupoHeaders = options?.kupoHeaders ?? {};
+        const ogmiosHeaders = options?.ogmiosHeaders ?? {};
+        const secrets = connectionSecrets(
+          normalizedKupoUrl,
+          ogmios.url,
+          kupoHeaders,
+          ogmiosHeaders,
+        );
+        yield* verifyChain(
+          environment,
+          normalizedKupoUrl,
+          kupoHeaders,
+          ogmios,
+          secrets,
+        );
+        const httpClient = yield* HttpClient.HttpClient;
+        return makeKupmios(
+          httpClient,
+          normalizedKupoUrl,
+          kupoHeaders,
+          ogmios,
+          secrets,
+        );
+      }),
     );
 
-  /** The service over a given Blaze provider, unchecked: an emulator, or a Kupmios over a fake Ogmios in tests. */
+  /** The service over a given Blaze provider, unchecked: an emulator or test double. */
   static readonly over = (provider: BlazeProvider) =>
-    Layer.succeed(this)(make(provider));
+    Layer.succeed(this)(makeBlaze(provider));
 }
 
 /**

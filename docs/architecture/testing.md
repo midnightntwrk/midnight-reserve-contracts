@@ -2,7 +2,7 @@
 
 The test layers decided on 2026-11-11, and what exists of each with the Effect 4 CLI. Counts come from one run of the gate `just fmt && just build && just check && vp test` on `cli/effect4` (the commit that adds this page):
 - `aiken check`: 64 tests (64 unit, 0 property).
-- `vp test --reporter=json`: 332 tests (332 pass, 0 fail, 0 skipped), 25 files.
+- `vp test --reporter=json`: 363 tests (363 pass, 0 fail, 0 skipped), 25 files.
 
 ```mermaid
 flowchart LR
@@ -30,7 +30,7 @@ flowchart LR
 - **No Effect `TestClock`**; use `it.live`.
 - **Today:**
   - No test spawns a process: `grep -E 'Bun\.spawn|spawnSync|execSync|execFileSync|child_process'` over `tests/` finds nothing.
-  - No test calls `fetch` or connects to a network provider: `grep -E 'fetch\(|new Blockfrost|Ogmios\.new'` finds nothing. `tests/chain.test.ts` builds its Kupmios over a fake Ogmios client and answers Kupo's HTTP with a stub `HttpClient` layer.
+  - No test calls `fetch` or connects to a network provider: `grep -E 'fetch\(|new Blockfrost|openOgmios'` finds nothing. `tests/chain.test.ts` builds its Kupmios over a fake `OgmiosClient` and answers Kupo's HTTP with a stub `HttpClient` layer.
 
 ## Layers
 
@@ -72,7 +72,7 @@ Planning is a pure function of the input and a frozen PlanningContext, so a test
 | `upgrade/` | stage-upgrade, promote-upgrade | `tests/upgrade.test.ts` | `tests/helpers/upgrade-scenario.ts` |
 | `deploy/` | the 13 deploy and 6 staging-track steps | `tests/deploy.test.ts` | `tests/helpers/deploy-scenario.ts` |
 
-`tests/golden/simple-tx/` and `tests/golden/signing/` hold transaction files the signing tests read (`tests/signing.test.ts:60`, `:132`).
+`tests/golden/simple-tx/` and `tests/golden/signing/` hold transaction files the signing tests read (`tests/signing.test.ts:78`, `:150`).
 
 ### L3 ledger acceptance
 
@@ -82,7 +82,7 @@ Planning is a pure function of the input and a frozen PlanningContext, so a test
   - it takes no transaction that spends from its mempool, so chained deployment transactions are submitted one at a time (`tests/deploy.test.ts`).
 - **Mainnet scripts.** `tests/mainnet_merge_transactions.test.ts` and the "Mainnet snapshot upgrade transactions" of `tests/upgrade.test.ts` run against the deployed mainnet scripts and snapshot UTxOs (`tests/helpers/mainnet-snapshot.ts`).
 - **Parameters.** Tests construct `new Emulator([])`, which uses Blaze's hard-coded parameters, `maxTxSize: 16384` (`node_modules/@blaze-cardano/core/dist/index.mjs:351`).
-- **Function-level unit tests.** The other files call parsers, codecs and services directly: `build` 23 (one runs the standard build on a scratch copy), `chain` 16, `config` 46, `datum` 18, `generate-key` 4, `input` 11, `report` 26, `resolver` 29, `snapshot` 22, `tx` 12 (tests per file).
+- **Function-level unit tests.** The other files call parsers, codecs and services directly: `build` 23 (one runs the standard build on a scratch copy), `chain` 23, `config` 50, `datum` 20, `generate-key` 4, `input` 15, `report` 31, `resolver` 30, `snapshot` 23, `tx` 12 (tests per file).
 - **Build first.** Tests read the build output: 24 files under `tests/` reference `contract_blueprint*` or `plutus*.json`. Run `just build` before `vp test`, and again after any validator or `aiken.toml` change; the gate does both, in that order.
 
 ### L4 budgets
@@ -106,7 +106,7 @@ Staking gets one later.
 
 - **Preview.** `just build preview` builds against the preview profile (`Justfile:6-7`). #128's live QA (11-17) deployed and ran the commands on preview, each submission with the user's go, then restored the preview record.
 - **Submitting.**
-  - In the CLI the only submit path is `Provider.submit` (`cli/chain.ts:233-234`), reached through `submitTransaction` (`cli/signing.ts:355`) from `sign-and-submit` and `combine-signatures` (`cli/signing.ts:534`, `:694`). CLAUDE.md forbids running either without asking.
+  - In the CLI the only submit path is `Provider.submit` (`cli/chain.ts:1065`, `:1152`), reached through `submitTransaction` (`cli/signing.ts:426`) from `sign-and-submit` and `combine-signatures` (`cli/signing.ts:649`, `:841`). CLAUDE.md forbids running either without asking.
   - `pi-code/test-plan` also submits to a real network (`pi-code/test-plan/lib/provider.ts:1175`). In its non-interactive mode it auto-confirms each submission when no recorded answer exists (`:1145-1153`).
 - **Local devnet.** `just private-net-up` is on bookmark `beefy-mip-corrections` (its `Justfile:55`, `plans/bridge/07-private-network.md`), not here.
 - `pi-code/test-plan` is an interactive journey runner (`pi-code/test-plan/README.md`). Neither `vp test` nor CI runs it.
