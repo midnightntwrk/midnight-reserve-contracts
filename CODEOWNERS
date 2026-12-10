@@ -4,7 +4,6 @@
 /.github/PULL_REQUEST_TEMPLATE/ @midnightntwrk/mn-sre
 /.github/workflows/scan.yaml @midnightntwrk/mn-sre
 /.github/workflows/dependabot.yml @midnightntwrk/mn-sre
-/workflows/ @midnightntwrk/mn-sre @midnightntwrk/mn-codeowners-node
 CODE_OF_CONDUCT.md @midnightntwrk/mn-sre
 CODEOWNERS @midnightntwrk/mn-sre
 CONTRIBUTING.md @midnightntwrk/mn-sre
@@ -14,7 +13,6 @@ SECURITY.md @midnightntwrk/mn-sre
 *.ak @midnightntwrk/mn-codeowners-smart-contracts
 
 .gitignore @midnightntwrk/mn-sre @midnightntwrk/mn-codeowners-node
-build_contracts.sh @midnightntwrk/mn-sre @midnightntwrk/mn-codeowners-node
 pnpm-lock.yaml @midnightntwrk/mn-sre @midnightntwrk/mn-codeowners-node
 pnpm-workspace.yaml @midnightntwrk/mn-sre @midnightntwrk/mn-codeowners-node
 package.json @midnightntwrk/mn-sre @midnightntwrk/mn-codeowners-node

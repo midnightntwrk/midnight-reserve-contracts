@@ -1,8 +1,9 @@
 import { describe, expect, it } from "@effect/vitest";
-import { Effect, Result, Schema } from "effect";
+import { Effect, Option, Result, Schema } from "effect";
 import {
   decodeJson,
   parseCandidates,
+  parseComponentList,
   parseKeyAddress,
   parseNonNegativeInteger,
   parseSigners,
@@ -107,4 +108,15 @@ describe("boundary hex & structure validation", () => {
       );
     }),
   );
+
+  it("parseComponentList accepts 'all' as None, valid lists as Some, and rejects mixed 'all'", () => {
+    const parse = parseComponentList(["reserve", "ics"] as const);
+    expect(parse("all")).toEqual(Result.succeed(Option.none()));
+    expect(parse(" all ")).toEqual(Result.succeed(Option.none()));
+    expect(parse("reserve, ics")).toEqual(
+      Result.succeed(Option.some(["reserve", "ics"])),
+    );
+    expect(Result.isFailure(parse("all,reserve"))).toBe(true);
+    expect(Result.isFailure(parse(""))).toBe(true);
+  });
 });

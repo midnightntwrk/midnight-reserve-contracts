@@ -43,13 +43,14 @@ import {
 } from "./governance/two-stage";
 import {
   parseBech32Address,
+  parseComponentList,
+  parseHash32,
   parseKeyAddress,
   parseNameList,
-  parseHash32,
   parseNonNegativeInteger,
-  parseScriptHash,
   parsePositiveBigInt,
   parsePositiveInteger,
+  parseScriptHash,
   parseTxHash,
   parseTxIndex,
 } from "./input";
@@ -60,6 +61,7 @@ import {
   infoDisplayProgram,
   infoSaveProgram,
   requireOnChainNetwork,
+  requireRecordedNetwork,
   verifyProgram,
 } from "./report";
 import { combineSignaturesProgram, signAndSubmitProgram } from "./signing";
@@ -121,30 +123,35 @@ const withServices = <
     ),
   );
 
-/** Run an on-chain report command: refuse local/emulator before connecting to Provider, and supply only Provider and ContractResolver. */
-const withOnChainReportServices = <
-  const Name extends string,
-  Input extends {
-    readonly network: Environment;
-    readonly provider: Option.Option<ProviderType>;
-  },
-  ContextInput,
-  E,
-  R,
->(
-  command: Command.Command<Name, Input, ContextInput, E, R>,
-) =>
-  Command.provide(command, (input: Input) =>
-    Layer.unwrap(
-      Effect.as(
-        requireOnChainNetwork(input.network),
-        Layer.mergeAll(
-          Provider.layer(input.network, Option.getOrUndefined(input.provider)),
-          ContractResolver.layer(input.network),
+/** Run an on-chain report command guarded by `check` before connecting to Provider, supplying only Provider and ContractResolver. */
+const withReportServices =
+  <EGuard>(check: (network: Environment) => Effect.Effect<void, EGuard>) =>
+  <
+    const Name extends string,
+    Input extends {
+      readonly network: Environment;
+      readonly provider: Option.Option<ProviderType>;
+    },
+    ContextInput,
+    E,
+    R,
+  >(
+    command: Command.Command<Name, Input, ContextInput, E, R>,
+  ) =>
+    Command.provide(command, (input: Input) =>
+      Layer.unwrap(
+        Effect.as(
+          check(input.network),
+          Layer.mergeAll(
+            Provider.layer(
+              input.network,
+              Option.getOrUndefined(input.provider),
+            ),
+            ContractResolver.layer(input.network),
+          ),
         ),
       ),
-    ),
-  );
+    );
 
 /** A flag whose text `parse` turns into its value; a refused text is an invalid value naming the reason. */
 const parsed = <A>(
@@ -343,7 +350,7 @@ const verify = Command.make(
   verifyProgram,
 ).pipe(
   Command.withDescription("Verify the deployed record against the chain"),
-  withOnChainReportServices,
+  withReportServices(requireRecordedNetwork),
 );
 
 const dustParticipants = Command.make(
@@ -352,7 +359,7 @@ const dustParticipants = Command.make(
   dustParticipantsProgram,
 ).pipe(
   Command.withDescription("Count registered dust participants"),
-  withOnChainReportServices,
+  withReportServices(requireOnChainNetwork),
 );
 
 const simpleTx = Command.make(
@@ -528,16 +535,17 @@ const deployThreshold = (
     Flag.optional,
   );
 
-/** --components: names from `all`, comma-separated. */
+/** --components: names from `all`, comma-separated, or `"all"` alone (None, selecting the full default set). */
 const componentsFlag = <const Name extends string>(
   all: readonly Name[],
   defaults: string,
 ) =>
-  parsedResult("components", parseNameList(all)).pipe(
+  parsedResult("components", parseComponentList(all)).pipe(
     Flag.withDescription(
-      `Components, comma-separated (default: ${defaults}): ${all.join(", ")}`,
+      `Components, comma-separated, or 'all' (default: ${defaults}): ${all.join(", ")}`,
     ),
     Flag.optional,
+    Flag.map(Option.flatten),
   );
 
 // The contracts a deploy creates come from the build (ContractResolver "creates").
@@ -568,6 +576,7 @@ const deploy = Command.make(
       DEPLOY_THRESHOLDS.techAuthStaging,
     ),
     components: componentsFlag(DEPLOY_COMPONENTS, "all but cnight-minting"),
+    outputFile: outputFile("deployment-transactions.json"),
   },
   deployProgram,
 ).pipe(
@@ -582,6 +591,7 @@ const deployStagingTrack = Command.make(
     provider,
     outputDir,
     components: componentsFlag(STAGING_TRACK_COMPONENTS, "all"),
+    outputFile: outputFile("staging-track-deployment-transactions.json"),
   },
   deployStagingTrackProgram,
 ).pipe(

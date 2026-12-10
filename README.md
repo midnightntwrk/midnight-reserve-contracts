@@ -28,8 +28,7 @@ transactions `TECH_AUTH_PRIVATE_KEYS` and `COUNCIL_PRIVATE_KEYS`).
 ├── tests/            # Blaze emulator integration tests
 ├── deployed-scripts/ # The record of what is deployed, per environment
 ├── deployments/      # Transaction files the CLI writes, per environment
-├── docs/             # Specifications, one directory per domain
-└── plans/            # Implementation plans, one directory per domain
+└── docs/             # Specifications, one directory per domain
 ```
 
 ## Documentation
@@ -93,7 +92,8 @@ The CLI maps Midnight deployment environments to their underlying Cardano networ
 
 | Environment | Cardano Network | Notes |
 |-------------|-----------------|-------|
-| `local`, `emulator` | (emulator) | Local emulator, no real network |
+| `emulator` | (emulator) | In-process Blaze emulator, no real network |
+| `local` | Local Cardano devnet (magic 42) | `midnight-node`'s local-environment via Kupmios |
 | `preview` | Cardano Preview | Direct mapping |
 | `qanet` | Cardano Preview | Midnight QA environment |
 | `govnet` | Cardano Preview | Midnight Governance environment |

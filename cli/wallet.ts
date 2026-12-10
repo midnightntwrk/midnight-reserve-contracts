@@ -66,7 +66,6 @@ import {
   signAndWrite,
   UNSIGNED,
   writeTransaction,
-  writeTransactionFile,
 } from "./signing";
 import {
   createRewardAccount,
@@ -396,19 +395,18 @@ export const mintTcnightProgram = (input: {
       ctx,
     );
 
-    yield* writeTransactionFile(
-      outputPath,
-      tx,
-      false,
-      `${verb} TCNight Transaction`,
-    );
     yield* output.log("\nTransaction details:");
     yield* output.log(`  - Action: ${verb}`);
     yield* output.log(`  - Amount: ${amount} NIGHT`);
     if (!input.burn) {
       yield* output.log(`  - Destination: ${mintTo.toBech32()}`);
     }
-    yield* output.log(`\nTransaction written to ${outputPath}`);
+    yield* writeTransaction(
+      outputPath,
+      tx,
+      false,
+      `${verb} TCNight Transaction`,
+    );
     yield* output.log(
       `\nSign and submit with: just cli sign-and-submit -n ${network} ${outputPath}`,
     );
