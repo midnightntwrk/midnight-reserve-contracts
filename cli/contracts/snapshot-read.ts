@@ -96,7 +96,7 @@ export const readFile = <A>(
   env: string,
   source: "deployed" | "build",
   path: string,
-  schema: Schema.Decoder<A>,
+  schema: Schema.Codec<A, A>,
 ): Effect.Effect<Option.Option<A>, BlueprintError, FileSystem.FileSystem> =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
@@ -231,29 +231,20 @@ const reachable = (
   return seen;
 };
 
-/** A definition as the encoding sees it: its own title and description dropped, keys sorted. */
+/** A definition as the encoding sees it: titles and descriptions dropped, keys sorted. */
 const shapeOf = (definition: unknown): string => {
-  const sorted = (value: unknown): unknown =>
+  const normalize = (value: unknown): unknown =>
     Array.isArray(value)
-      ? value.map(sorted)
+      ? value.map(normalize)
       : typeof value === "object" && value !== null
         ? Object.fromEntries(
             Object.entries(value)
+              .filter(([key]) => key !== "title" && key !== "description")
               .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
-              .map(([key, inner]) => [key, sorted(inner)]),
+              .map(([key, inner]) => [key, normalize(inner)]),
           )
         : value;
-  return JSON.stringify(
-    sorted(
-      typeof definition === "object" && definition !== null
-        ? Object.fromEntries(
-            Object.entries(definition).filter(
-              ([key]) => key !== "title" && key !== "description",
-            ),
-          )
-        : definition,
-    ),
-  );
+  return JSON.stringify(normalize(definition));
 };
 
 /**
@@ -353,6 +344,7 @@ export const liveHashOf = (
     const [entry] = yield* Effect.fromResult(
       deployedAmong(env, plutusPath, build, new Set([buildHash])),
     );
+    if (entry === undefined) return Option.none<string>();
     const name = validatorName(entry.title);
     if (!(yield* isPromoted(env, name))) return Option.none<string>();
     const { plutus: path } = yield* filesOf(env);

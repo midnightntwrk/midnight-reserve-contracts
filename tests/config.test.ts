@@ -3,7 +3,15 @@ import { tmpdir } from "os";
 import { join } from "path";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { afterAll, afterEach, describe, expect, it } from "@effect/vitest";
-import { Config, ConfigProvider, Console, Effect, Layer, Option } from "effect";
+import {
+  Config,
+  ConfigProvider,
+  Console,
+  Effect,
+  Layer,
+  Option,
+  Redacted,
+} from "effect";
 import {
   DeployerAddress,
   ENVIRONMENTS,
@@ -168,13 +176,16 @@ describe("Keys", () => {
     }),
   );
 
-  it.live("reads 64- and 128-hex keys, trimmed, blanks dropped", () =>
-    Effect.gen(function* () {
-      const keys = yield* withEnv({
-        TECH_AUTH_PRIVATE_KEYS: ` ${NORMAL_KEY} , ,\n${EXTENDED_KEY} `,
-      })(privateKeys("techAuth"));
-      expect(keys).toEqual([NORMAL_KEY, EXTENDED_KEY]);
-    }),
+  it.live(
+    "reads 64- and 128-hex keys, trimmed, blanks dropped, kept Redacted",
+    () =>
+      Effect.gen(function* () {
+        const keys = yield* withEnv({
+          TECH_AUTH_PRIVATE_KEYS: ` ${NORMAL_KEY} , ,\n${EXTENDED_KEY} `,
+        })(privateKeys("techAuth"));
+        expect(keys.every(Redacted.isRedacted)).toBe(true);
+        expect(keys.map(Redacted.value)).toEqual([NORMAL_KEY, EXTENDED_KEY]);
+      }),
   );
 
   it.live("only blanks resolve to zero keys", () =>
@@ -202,20 +213,23 @@ describe("Keys", () => {
     }),
   );
 
-  it.live("the signing key is read from the named variable, trimmed", () =>
-    Effect.gen(function* () {
-      const key = yield* withEnv({ MY_SIGNING_KEY: `  ${EXTENDED_KEY}\n` })(
-        signingKey("MY_SIGNING_KEY"),
-      );
-      expect(key).toBe(EXTENDED_KEY);
-      const error = yield* Effect.flip(
-        withEnv({ MY_SIGNING_KEY: "not hex" })(signingKey("MY_SIGNING_KEY")),
-      );
-      expect(error).toMatchObject({
-        key: "MY_SIGNING_KEY",
-        reason: "a private key must be hex",
-      });
-    }),
+  it.live(
+    "the signing key is read from the named variable, trimmed, kept Redacted",
+    () =>
+      Effect.gen(function* () {
+        const key = yield* withEnv({ MY_SIGNING_KEY: `  ${EXTENDED_KEY}\n` })(
+          signingKey("MY_SIGNING_KEY"),
+        );
+        expect(Redacted.isRedacted(key)).toBe(true);
+        expect(Redacted.value(key)).toBe(EXTENDED_KEY);
+        const error = yield* Effect.flip(
+          withEnv({ MY_SIGNING_KEY: "not hex" })(signingKey("MY_SIGNING_KEY")),
+        );
+        expect(error).toMatchObject({
+          key: "MY_SIGNING_KEY",
+          reason: "a private key must be hex",
+        });
+      }),
   );
 });
 
@@ -376,7 +390,7 @@ describe("aiken.toml profile parsing", () => {
     {
       name: "the missing config table",
       toml: "[other]\nvalue = 1\n",
-      key: ".config",
+      key: "config",
       reason: "expected a table",
     },
     {
@@ -494,6 +508,9 @@ describe("reservedRefs", () => {
             config: Record<string, Record<string, unknown>>;
           }
         ).config[environmentOf(environment).aikenConfigSection];
+        if (profile === undefined) {
+          expect.fail(`missing profile for ${environment}`);
+        }
         const named = Object.keys(profile)
           .filter((key) => key.endsWith("_index"))
           .map((key) => {

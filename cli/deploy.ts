@@ -53,6 +53,7 @@ import {
   ContractResolver,
   DEPLOY_COMPONENTS,
   type DeployComponent,
+  twoStageFrom,
   type UpgradableValidator,
 } from "./contracts/resolver";
 import {
@@ -259,14 +260,14 @@ export const planDeployment = (ctx: PlanningContext<Deployment>): TxPlan => {
 /** What a deployment step reads beside its one-shot. */
 export interface StepSetup {
   readonly environment: Environment;
-  readonly blueprint: Blueprint;
+  readonly source: Blueprint["source"];
   readonly instances: ContractInstances;
   readonly techAuthSigners: Signers;
   readonly councilSigners: Signers;
   readonly collateral: TransactionUnspentOutput;
   readonly govAuth: string;
   readonly stagingGovAuth: string;
-  readonly thresholds: DeployThresholds;
+  readonly thresholds?: DeployThresholds | undefined;
 }
 
 /** One deployment step: its name in the deployment file, its one-shot, the validators it creates, the build gov auths its datums install, and its deployment over its one-shot. */
@@ -274,8 +275,9 @@ export interface Step {
   readonly name: string;
   readonly oneShot: (config: NetworkConfig) => readonly [TxHash, TxIndex];
   readonly creates: (
-    blueprint: Blueprint,
+    instances: ContractInstances,
     environment: Environment,
+    source: Blueprint["source"],
   ) => Effect.Effect<readonly Script[], BlueprintError>;
   readonly installsGovAuth: boolean;
   readonly deployment: (
@@ -369,11 +371,11 @@ const runDeployment = (options: {
   readonly network: Environment;
   readonly outputDir: string;
   readonly fileName: string;
-  readonly generated: string;
+  readonly generated: (count: number) => string;
   readonly saved: string;
   readonly steps: readonly Step[];
   readonly full: boolean;
-  readonly thresholds: DeployThresholds;
+  readonly thresholds?: DeployThresholds | undefined;
 }) =>
   Effect.gen(function* () {
     const { command, network, steps } = options;
@@ -382,7 +384,9 @@ const runDeployment = (options: {
     const build = resolver.contracts("creates");
     const instances = yield* build.instances;
     const created = new Set(
-      (yield* Effect.forEach(steps, (step) => step.creates(build, network)))
+      (yield* Effect.forEach(steps, (step) =>
+        step.creates(instances, network, build.source),
+      ))
         .flat()
         .map((script) => script.hash()),
     );
@@ -403,21 +407,22 @@ const runDeployment = (options: {
     // An extended record keeps its live gov auths, and the new UpgradeStates name them.
     const liveOr = (buildHash: string) =>
       Option.contains(rule, "extend")
-        ? Effect.map(
-            resolver.liveHashOf(buildHash),
-            Option.getOrElse(() => buildHash),
+        ? Effect.map(resolver.liveHashOf(buildHash), (live) =>
+            Option.match(live, {
+              onNone: () => ({ hash: buildHash, fromBuild: true }),
+              onSome: (hash) => ({ hash, fromBuild: false }),
+            }),
           )
-        : Effect.succeed(buildHash);
-    const govAuth = yield* liveOr(instances.govAuth.Script.hash());
-    const stagingGovAuth = yield* liveOr(
-      instances.stagingGovAuth.Script.hash(),
-    );
+        : Effect.succeed({ hash: buildHash, fromBuild: true });
+    const mainGov = yield* liveOr(instances.govAuth.Script.hash());
+    const stagingGov = yield* liveOr(instances.stagingGovAuth.Script.hash());
+    const govAuth = mainGov.hash;
+    const stagingGovAuth = stagingGov.hash;
     const installed = new Set(
       steps.some((step) => step.installsGovAuth)
-        ? [
-            instances.govAuth.Script.hash(),
-            instances.stagingGovAuth.Script.hash(),
-          ].filter((hash) => hash === govAuth || hash === stagingGovAuth)
+        ? [mainGov, stagingGov].flatMap(({ hash, fromBuild }) =>
+            fromBuild ? [hash] : [],
+          )
         : [],
     );
     const timestamp = new Date(yield* Clock.currentTimeMillis).toISOString();
@@ -472,7 +477,7 @@ const runDeployment = (options: {
     );
     const setup: StepSetup = {
       environment: network,
-      blueprint: build,
+      source: build.source,
       instances,
       techAuthSigners,
       councilSigners,
@@ -481,12 +486,22 @@ const runDeployment = (options: {
       stagingGovAuth,
       thresholds: options.thresholds,
     };
+    // Resolve every step's env/blueprint inputs before compiling any transaction.
+    const deployments = yield* Effect.forEach(steps, (step, i) => {
+      const oneShot = oneShots[i];
+      return oneShot === undefined
+        ? Effect.die(`missing one-shot UTxO for step ${step.name}`)
+        : step.deployment(setup, oneShot);
+    });
 
     const built: Built[] = [];
     const txs: Transaction[] = [];
     let ctx: PlanningContext<undefined> = first;
     for (const [i, step] of steps.entries()) {
-      const deployment = yield* step.deployment(setup, oneShots[i]);
+      const deployment = deployments[i];
+      if (deployment === undefined) {
+        return yield* Effect.die(`missing deployment for step ${step.name}`);
+      }
       const tx = yield* compileReported(
         planDeployment({
           ...ctx,
@@ -515,7 +530,7 @@ const runDeployment = (options: {
       transactions: built.map((b) => b.file),
     });
     yield* output.log(RULE);
-    yield* output.success(options.generated.replace("N", `${built.length}`));
+    yield* output.success(options.generated(built.length));
     yield* output.log(`Output file: ${path}`);
     yield* output.log(RULE);
     yield* output.log("\nTransaction Summary:");
@@ -574,6 +589,25 @@ export const DEPLOY_THRESHOLDS = {
   { readonly variable: string; readonly fallback: readonly [bigint, bigint] }
 >;
 
+/** Resolve a validator's two-stage triple from already-loaded instances, or fail with BlueprintError. */
+const tripleOf = (
+  instances: ContractInstances,
+  validator: UpgradableValidator,
+  environment: Environment,
+  source: Blueprint["source"],
+) =>
+  Option.match(twoStageFrom(instances, validator), {
+    onSome: Effect.succeed,
+    onNone: () =>
+      Effect.fail(
+        new BlueprintError({
+          environment,
+          source,
+          reason: `${validator} contracts not found in the blueprint`,
+        }),
+      ),
+  });
+
 /** A two-stage step over the validator's triple, its forever's datum and mint redeemer, and whether it registers its logic. */
 const twoStageStep = (
   name: string,
@@ -587,15 +621,23 @@ const twoStageStep = (
   name,
   oneShot,
   installsGovAuth: true,
-  creates: (blueprint) =>
-    Effect.map(blueprint.twoStage(validator), (triple) => [
-      triple.twoStage.Script,
-      triple.forever.Script,
-      triple.logic.Script,
-    ]),
+  creates: (instances, environment, source) =>
+    Effect.map(
+      tripleOf(instances, validator, environment, source),
+      (triple) => [
+        triple.twoStage.Script,
+        triple.forever.Script,
+        triple.logic.Script,
+      ],
+    ),
   deployment: (setup, oneShotUtxo) =>
     Effect.gen(function* () {
-      const triple = yield* setup.blueprint.twoStage(validator);
+      const triple = yield* tripleOf(
+        setup.instances,
+        validator,
+        setup.environment,
+        setup.source,
+      );
       const [twoStage, forever, logic] = [
         triple.twoStage.Script,
         triple.forever.Script,
@@ -631,9 +673,11 @@ const thresholdStep = (
   name,
   oneShot,
   installsGovAuth: false,
-  creates: (blueprint) =>
-    Effect.map(blueprint.instances, (instances) => [pick(instances).Script]),
+  creates: (instances) => Effect.succeed([pick(instances).Script]),
   deployment: (setup, oneShotUtxo) => {
+    if (setup.thresholds === undefined) {
+      return Effect.die(`missing deploy thresholds for step ${name}`);
+    }
     const [techAuth, council] = fractions(setup.thresholds);
     return Effect.succeed({
       _tag: "Single" as const,
@@ -824,7 +868,7 @@ export const deployProgram = (input: {
       network: input.network,
       outputDir: input.outputDir,
       fileName: "deployment-transactions.json",
-      generated: "Generated N deployment transactions",
+      generated: (n) => `Generated ${n} deployment transactions`,
       saved: "Deployment scripts",
       steps: selected(
         DEPLOY_COMPONENTS,
@@ -848,33 +892,40 @@ const stagingStep = (
     setup: StepSetup,
   ) => Effect.Effect<ForeverMint, ConfigError | InputParseError>,
 ): Step => {
-  /** The staging forever of the blueprint; one it lacks is a BlueprintError naming the step. */
-  const stagingForever = (blueprint: Blueprint, environment: Environment) =>
-    Effect.flatMap(blueprint.instances, (instances) => {
-      const contract = pick(instances);
-      return contract === undefined
-        ? Effect.fail(
-            new BlueprintError({
-              environment,
-              source: blueprint.source,
-              reason: `the staging forever validator of ${component} is not in the blueprint`,
-            }),
-          )
-        : Effect.succeed(contract.Script);
-    });
+  /** The staging forever from already-loaded instances; one it lacks is a BlueprintError naming the step. */
+  const stagingForever = (
+    instances: ContractInstances,
+    environment: Environment,
+    source: Blueprint["source"],
+  ) => {
+    const contract = pick(instances);
+    return contract === undefined
+      ? Effect.fail(
+          new BlueprintError({
+            environment,
+            source,
+            reason: `the staging forever validator of ${component} is not in the blueprint`,
+          }),
+        )
+      : Effect.succeed(contract.Script);
+  };
   return {
     name,
     oneShot,
     installsGovAuth: false,
-    creates: (blueprint, environment) =>
-      Effect.map(stagingForever(blueprint, environment), (s) => [s]),
+    creates: (instances, environment, source) =>
+      Effect.map(stagingForever(instances, environment, source), (s) => [s]),
     deployment: (setup, oneShotUtxo) =>
       Effect.gen(function* () {
         return {
           _tag: "Single" as const,
           oneShotUtxo,
           collateral: setup.collateral,
-          policy: yield* stagingForever(setup.blueprint, setup.environment),
+          policy: yield* stagingForever(
+            setup.instances,
+            setup.environment,
+            setup.source,
+          ),
           mint: yield* foreverMint(setup),
         };
       }),
@@ -964,16 +1015,10 @@ export const deployStagingTrackProgram = (input: {
       network,
       outputDir: input.outputDir,
       fileName: "staging-track-deployment-transactions.json",
-      generated: "Generated N staging track deployment transactions",
+      generated: (n) => `Generated ${n} staging track deployment transactions`,
       saved: "Staging forever scripts",
       steps: components.map((component) => STAGING_STEPS[component]),
       // The staging track only ever extends the record.
       full: false,
-      thresholds: {
-        techAuth: { numerator: 0n, denominator: 1n },
-        council: { numerator: 0n, denominator: 1n },
-        councilStaging: { numerator: 0n, denominator: 1n },
-        techAuthStaging: { numerator: 0n, denominator: 1n },
-      },
     });
   });

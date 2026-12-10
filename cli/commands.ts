@@ -57,7 +57,9 @@ import {
   dustParticipantsProgram,
   FORMATS,
   INFO_COMPONENT_CHOICES,
-  infoProgram,
+  infoDisplayProgram,
+  infoSaveProgram,
+  requireOnChainNetwork,
   verifyProgram,
 } from "./report";
 import { combineSignaturesProgram, signAndSubmitProgram } from "./signing";
@@ -97,7 +99,7 @@ const withProvider = <
     Provider.layer(input.network, Option.getOrUndefined(input.provider)),
   );
 
-/** Run a command on the Provider and the ContractResolver of its --network and --provider. */
+/** Run a command on the Provider, ContractResolver, Profile and DeployerAddress of its --network and --provider. */
 const withServices = <
   const Name extends string,
   Input extends {
@@ -116,6 +118,31 @@ const withServices = <
       ContractResolver.layer(input.network),
       Profile.layer(input.network),
       DeployerAddress.layer(input.network),
+    ),
+  );
+
+/** Run an on-chain report command: refuse local/emulator before connecting to Provider, and supply only Provider and ContractResolver. */
+const withOnChainReportServices = <
+  const Name extends string,
+  Input extends {
+    readonly network: Environment;
+    readonly provider: Option.Option<ProviderType>;
+  },
+  ContextInput,
+  E,
+  R,
+>(
+  command: Command.Command<Name, Input, ContextInput, E, R>,
+) =>
+  Command.provide(command, (input: Input) =>
+    Layer.unwrap(
+      Effect.as(
+        requireOnChainNetwork(input.network),
+        Layer.mergeAll(
+          Provider.layer(input.network, Option.getOrUndefined(input.provider)),
+          ContractResolver.layer(input.network),
+        ),
+      ),
     ),
   );
 
@@ -138,6 +165,12 @@ const parsed = <A>(
       ),
     ),
   );
+
+/** A flag whose text a pure Result parser turns into its value. */
+const parsedResult = <A>(
+  name: string,
+  parse: (text: string) => Result.Result<A, string>,
+) => parsed(name, (text) => Effect.fromResult(parse(text)));
 
 /** -o/--output: the directory the environment's files go under. */
 const outputDir = Flag.String("output").pipe(
@@ -199,23 +232,12 @@ const build = Command.make(
       ),
       Flag.withDefault(false),
     ),
-    components: Flag.String("components").pipe(
+    components: parsedResult(
+      "components",
+      parseNameList(DEPLOY_COMPONENTS),
+    ).pipe(
       Flag.withDescription(
         "With --from-deployed: components to compile from new, named as in deploy --components",
-      ),
-      Flag.mapEffect((text) =>
-        Result.match(parseNameList(DEPLOY_COMPONENTS)(text), {
-          onFailure: (expected) =>
-            Effect.fail(
-              new CliError.InvalidValue({
-                option: "components",
-                value: text,
-                expected,
-                kind: "flag",
-              }),
-            ),
-          onSuccess: Effect.succeed,
-        }),
       ),
       Flag.optional,
     ),
@@ -296,8 +318,24 @@ const info = Command.make(
       Flag.withDefault("./release"),
     ),
   },
-  infoProgram,
-).pipe(Command.withDescription("Display contract information"), withServices);
+  (input) =>
+    input.save
+      ? requireOnChainNetwork(input.network).pipe(
+          Effect.andThen(
+            Effect.provide(
+              infoSaveProgram(input),
+              Provider.layer(
+                input.network,
+                Option.getOrUndefined(input.provider),
+              ),
+            ),
+          ),
+        )
+      : infoDisplayProgram(input),
+).pipe(
+  Command.withDescription("Display contract information"),
+  Command.provide((input) => ContractResolver.layer(input.network)),
+);
 
 const verify = Command.make(
   "verify",
@@ -305,7 +343,7 @@ const verify = Command.make(
   verifyProgram,
 ).pipe(
   Command.withDescription("Verify the deployed record against the chain"),
-  withServices,
+  withOnChainReportServices,
 );
 
 const dustParticipants = Command.make(
@@ -314,7 +352,7 @@ const dustParticipants = Command.make(
   dustParticipantsProgram,
 ).pipe(
   Command.withDescription("Count registered dust participants"),
-  withServices,
+  withOnChainReportServices,
 );
 
 const simpleTx = Command.make(
@@ -323,18 +361,14 @@ const simpleTx = Command.make(
     network,
     provider,
     outputDir,
-    count: parsed("count", (text) =>
-      Effect.fromResult(parsePositiveInteger(text)),
-    ).pipe(
+    count: parsedResult("count", parsePositiveInteger).pipe(
       Flag.withAlias("c"),
       Flag.withDescription(
         "Number of outputs to create (default: SIMPLE_TX_COUNT, else 16)",
       ),
       Flag.optional,
     ),
-    amount: parsed("amount", (text) =>
-      Effect.fromResult(parsePositiveBigInt(text)),
-    ).pipe(
+    amount: parsedResult("amount", parsePositiveBigInt).pipe(
       Flag.withDescription(
         "Lovelace per output (default: SIMPLE_TX_AMOUNT, else 20 ADA)",
       ),
@@ -377,9 +411,9 @@ const mintTcnight = Command.make(
     ),
     provider,
     outputDir,
-    amount: parsed("amount", (text) =>
-      Effect.fromResult(parsePositiveBigInt(text)),
-    ).pipe(Flag.withDescription("Amount of NIGHT tokens to mint or burn")),
+    amount: parsedResult("amount", parsePositiveBigInt).pipe(
+      Flag.withDescription("Amount of NIGHT tokens to mint or burn"),
+    ),
     userAddress: parsed("user-address", parseBech32Address).pipe(
       Flag.withAlias("u"),
       Flag.withDescription("User address (wallet for signing and burn source)"),
@@ -405,23 +439,17 @@ const mintTcnight = Command.make(
 );
 
 const txHashFlag = (name: string, description: string) =>
-  parsed(name, (text) => Effect.fromResult(parseTxHash(text))).pipe(
-    Flag.withDescription(description),
-  );
+  parsedResult(name, parseTxHash).pipe(Flag.withDescription(description));
 
 const txIndexFlag = (name: string, description: string) =>
-  parsed(name, (text) => Effect.fromResult(parseTxIndex(text))).pipe(
-    Flag.withDescription(description),
-  );
+  parsedResult(name, parseTxIndex).pipe(Flag.withDescription(description));
 
 /** --tx-hash, --tx-index and --fee-padding: the deployer UTxO that pays the fee. */
 const feeUtxo = {
   txHash: txHashFlag("tx-hash", "Transaction hash for the fee-paying UTxO"),
   txIndex: txIndexFlag("tx-index", "Transaction index for the fee-paying UTxO"),
-  feePadding: parsed("fee-padding", (text) =>
-    Effect.fromResult(
-      Result.map(parseNonNegativeInteger(text), (n) => BigInt(n)),
-    ),
+  feePadding: parsedResult("fee-padding", (text) =>
+    Result.map(parseNonNegativeInteger(text), (n) => BigInt(n)),
   ).pipe(
     Flag.withDescription(
       "Fee padding in lovelace, 0 or greater (default: 50000)",
@@ -440,30 +468,25 @@ const sign = (keys: string) =>
     Flag.map((unsigned) => !unsigned),
   );
 
-/** A governance transaction's flags in help order: --network, --provider, -o/--output, `head`, the fee UTxO, `afterFee`, --no-sign (both authorities) and --output-file <name>-tx.json. */
-const governanceTxFlags = <
-  AfterFee extends Record<string, Flag.Flag<unknown>> = Record<never, never>,
-  Head extends Record<string, Flag.Flag<unknown>> = Record<never, never>,
->(
-  name: string,
-  afterFee = {} as AfterFee,
-  head = {} as Head,
-) => ({
-  network,
-  provider,
-  outputDir,
-  ...head,
-  ...feeUtxo,
-  ...afterFee,
+/** The leading flags of every transaction command. */
+const txHead = { network, provider, outputDir };
+
+/** The trailing signing and output-file flags of a two-authority governance transaction. */
+const governanceTail = (name: string) => ({
   sign: sign("TECH_AUTH_PRIVATE_KEYS and COUNCIL_PRIVATE_KEYS"),
   outputFile: outputFile(`${name}-tx.json`),
 });
 
-/** An unsigned transaction paid from the fee UTxO: --network, --provider, -o/--output, the fee UTxO and --output-file <name>-tx.json. */
+/** A standard two-authority governance transaction's flags. */
+const governanceTxFlags = (name: string) => ({
+  ...txHead,
+  ...feeUtxo,
+  ...governanceTail(name),
+});
+
+/** An unsigned transaction paid from the fee UTxO. */
 const feeTxFlags = (name: string) => ({
-  network,
-  provider,
-  outputDir,
+  ...txHead,
   ...feeUtxo,
   outputFile: outputFile(`${name}-tx.json`),
 });
@@ -498,7 +521,7 @@ const deployThreshold = (
   what: string,
   setting: (typeof DEPLOY_THRESHOLDS)[keyof typeof DEPLOY_THRESHOLDS],
 ) =>
-  parsed(name, (text) => Effect.fromResult(parseThreshold(text))).pipe(
+  parsedResult(name, parseThreshold).pipe(
     Flag.withDescription(
       `${what} threshold as numerator/denominator, e.g. 2/3 (default: ${setting.variable}, else ${setting.fallback[0]}/${setting.fallback[1]})`,
     ),
@@ -510,9 +533,7 @@ const componentsFlag = <const Name extends string>(
   all: readonly Name[],
   defaults: string,
 ) =>
-  parsed("components", (text) =>
-    Effect.fromResult(parseNameList(all)(text)),
-  ).pipe(
+  parsedResult("components", parseNameList(all)).pipe(
     Flag.withDescription(
       `Components, comma-separated (default: ${defaults}): ${all.join(", ")}`,
     ),
@@ -574,23 +595,20 @@ const upgradeValidator = (what: string) =>
     Flag.withDescription(`Validator to ${what}`),
   );
 
-// The validator's contracts, the forevers, the threshold and gov auth come from the record (row 17); the logic from the record, else the build.
+// The validator's contracts, the forevers, the threshold and gov auth come from the record; the logic from the record, else the build.
 const stageUpgrade = Command.make(
   "stage-upgrade",
-  governanceTxFlags(
-    "stage-upgrade",
-    {},
-    {
-      validator: upgradeValidator("upgrade"),
-      newLogicHash: parsed("new-logic-hash", (text) =>
-        Effect.fromResult(parseScriptHash(text)),
-      ).pipe(
-        Flag.withDescription(
-          "New logic script hash to stage (56 hex chars, 28 bytes)",
-        ),
+  {
+    ...txHead,
+    validator: upgradeValidator("upgrade"),
+    newLogicHash: parsedResult("new-logic-hash", parseScriptHash).pipe(
+      Flag.withDescription(
+        "New logic script hash to stage (56 hex chars, 28 bytes)",
       ),
-    },
-  ),
+    ),
+    ...feeUtxo,
+    ...governanceTail("stage-upgrade"),
+  },
   stageUpgradeProgram,
 ).pipe(
   Command.withDescription(
@@ -601,11 +619,12 @@ const stageUpgrade = Command.make(
 
 const promoteUpgrade = Command.make(
   "promote-upgrade",
-  governanceTxFlags(
-    "promote-upgrade",
-    {},
-    { validator: upgradeValidator("promote") },
-  ),
+  {
+    ...txHead,
+    validator: upgradeValidator("promote"),
+    ...feeUtxo,
+    ...governanceTail("promote-upgrade"),
+  },
   promoteUpgradeProgram,
 ).pipe(
   Command.withDescription(
@@ -674,14 +693,14 @@ const registerCnightMintLogic = Command.make(
 const registerLogic = Command.make(
   "register-logic",
   {
-    ...feeTxFlags("register-logic"),
-    logicHash: parsed("logic-hash", (text) =>
-      Effect.fromResult(parseScriptHash(text)),
-    ).pipe(
+    ...txHead,
+    ...feeUtxo,
+    logicHash: parsedResult("logic-hash", parseScriptHash).pipe(
       Flag.withDescription(
         "Logic script hash to register (56 hex chars, 28 bytes), e.g. the staged logic before promote-upgrade",
       ),
     ),
+    outputFile: outputFile("register-logic-tx.json"),
   },
   registerLogicProgram,
 ).pipe(
@@ -702,8 +721,10 @@ const runCnightMintMainnet = Command.make(
 
 const changeTerms = Command.make(
   "change-terms",
-  governanceTxFlags("change-terms", {
-    hash: parsed("hash", (text) => Effect.fromResult(parseHash32(text))).pipe(
+  {
+    ...txHead,
+    ...feeUtxo,
+    hash: parsedResult("hash", parseHash32).pipe(
       Flag.withDescription(
         "New terms and conditions hash (64 hex chars, 32 bytes SHA-256)",
       ),
@@ -711,7 +732,8 @@ const changeTerms = Command.make(
     url: Flag.String("url").pipe(
       Flag.withDescription("New terms and conditions URL (plain text)"),
     ),
-  }),
+    ...governanceTail("change-terms"),
+  },
   termsChangeProgram,
 ).pipe(
   Command.withDescription("Change terms and conditions hash and URL"),

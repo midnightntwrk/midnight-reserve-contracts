@@ -153,7 +153,10 @@ export const governanceScenario = (scripts: GovernedScripts) => {
   ];
   const newCouncil = [
     ...council,
-    { paymentHash: council[2].paymentHash, sr25519Key: seed("council-4") },
+    {
+      paymentHash: council[2]?.paymentHash ?? "",
+      sr25519Key: seed("council-4"),
+    },
   ];
   const newTechAuth = [
     ...techAuth,

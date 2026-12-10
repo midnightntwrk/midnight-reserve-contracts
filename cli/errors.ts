@@ -2,7 +2,33 @@
  * Every failure the CLI can report, one tagged class each. A new string
  * reason is not a new class; anything outside this union is a defect.
  */
-import { Data } from "effect";
+import { Data, Option } from "effect";
+
+/** A human-readable message for an unknown failure cause, handling Error, ErrorEvent-like objects, and plain objects without printing "[object Object]". */
+const describeCause = (cause: unknown): string => {
+  if (cause instanceof Error) return cause.message;
+  if (typeof cause === "object" && cause !== null) {
+    if (
+      "message" in cause &&
+      typeof cause.message === "string" &&
+      cause.message.length > 0
+    ) {
+      return cause.message;
+    }
+    if ("error" in cause && cause.error instanceof Error) {
+      return cause.error.message;
+    }
+    const serialized = Option.liftThrowable(() =>
+      JSON.stringify(cause, (_k, v) =>
+        typeof v === "bigint" ? v.toString() : v,
+      ),
+    )();
+    if (Option.isSome(serialized) && serialized.value !== undefined) {
+      return serialized.value;
+    }
+  }
+  return String(cause);
+};
 
 /** An aiken.toml field or a .env value is missing or malformed. */
 export class ConfigError extends Data.TaggedError("ConfigError")<{
@@ -50,7 +76,13 @@ export class UtxoNotFound extends Data.TaggedError("UtxoNotFound")<{
     return new UtxoNotFound({ lookup: { by: "asset", address, asset } });
   }
   static byRef(ref: string, address?: string): UtxoNotFound {
-    return new UtxoNotFound({ lookup: { by: "ref", ref, address } });
+    return new UtxoNotFound({
+      lookup: {
+        by: "ref",
+        ref,
+        ...(address !== undefined ? { address } : {}),
+      },
+    });
   }
 }
 
@@ -226,14 +258,14 @@ export function renderError(error: CliError): string {
         ...error.issues.map((issue) => `  ${issue}`),
       ].join("\n");
     case "ProviderError":
-      return `Provider call '${error.op}' failed: ${error.cause instanceof Error ? error.cause.message : String(error.cause)}`;
+      return `Provider call '${error.op}' failed: ${describeCause(error.cause)}`;
     case "PinsMoved":
-      return `Build failed (pins): the build changes the deployed ${error.moved.map((m) => m.validator).join(", ")}: they depend on a component compiled from new, or aiken.toml does not describe the deployment; add the components that create them to --components, or build without the new ones`;
+      return `Build failed (pins): the build changes the deployed ${error.moved.map((m) => `${m.validator} (deployed ${m.deployed}, built ${m.built})`).join(", ")}: they depend on a component compiled from new, or aiken.toml does not describe the deployment; add the components that create them to --components, or build without the new ones`;
     case "TxBuildError":
       return [
         error.size
           ? `${error.command}: the transaction is ${error.size.bytes} bytes with its ${error.size.witnesses} signatures, over the protocol maximum of ${error.size.max}`
-          : `${error.command}: transaction build failed: ${error.cause instanceof Error ? error.cause.message : String(error.cause)}`,
+          : `${error.command}: transaction build failed: ${describeCause(error.cause)}`,
         ...error.traces.map((trace) => `  ${trace}`),
       ].join("\n");
     case "UtxoNotFound":
@@ -249,6 +281,6 @@ export function renderError(error: CliError): string {
     case "VerificationFailed":
       return `VERIFICATION FAILED: ${error.failed} check(s) failed.`;
     case "SubmitError":
-      return `Submission failed${error.attempts ? ` after ${error.attempts} attempt(s)` : ""}${error.txId ? ` (${error.txId})` : ""}: ${isCliError(error.cause) ? renderError(error.cause) : error.cause instanceof Error ? error.cause.message : String(error.cause)}`;
+      return `Submission failed${error.attempts ? ` after ${error.attempts} attempt(s)` : ""}${error.txId ? ` (${error.txId})` : ""}: ${isCliError(error.cause) ? renderError(error.cause) : describeCause(error.cause)}`;
   }
 }

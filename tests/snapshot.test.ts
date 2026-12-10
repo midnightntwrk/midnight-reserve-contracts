@@ -534,24 +534,42 @@ describe("applyRecordUpdate Track", () => {
 });
 
 describe("record reads through ContractResolver", () => {
-  /** The resolver of the emulator over the record under `root`. */
-  const resolver = (root: string) =>
+  const previewBuildPath = resolve("plutus-preview.json");
+  const previewBuild = Schema.decodeUnknownSync(PlutusJson)(
+    JSON.parse(readFileSync(previewBuildPath, "utf-8")),
+  );
+  const previewTitled = (title: string) => {
+    const found = previewBuild.validators.find((v) => v.title === title);
+    if (found === undefined) expect.fail(`no ${title} in ${previewBuildPath}`);
+    return found;
+  };
+  const previewReserve = new Set(
+    [
+      "reserve.reserve_two_stage_upgrade.else",
+      RESERVE_FOREVER,
+      "reserve.reserve_logic.else",
+    ].map((title) => previewTitled(title).hash),
+  );
+  const previewMainGovAuth = previewTitled(MAIN_GOV_AUTH).hash;
+
+  /** The resolver of preview (which keeps a record) over the record under `root`. */
+  const resolver = (root: string, env: "preview" | "emulator" = "preview") =>
     Effect.provide(
       ContractResolver,
-      Layer.provide(ContractResolver.layer("emulator"), layerAt(root)),
+      Layer.provide(ContractResolver.layer(env), layerAt(root)),
     );
 
   it.live(
     "promotedAmong names the deployed validators versions.json already promotes",
     () =>
       Effect.gen(function* () {
-        const { root, dir } = recordRoot();
+        const { root, dir } = recordRoot("preview");
         writeJson(dir, "versions.json", {
           promoted: ["reserve_forever", "council_forever"],
           staged: [],
         });
         const contracts = yield* resolver(root);
-        expect(yield* contracts.promotedAmong(reserve)).toEqual([
+        expect(yield* contracts.promotedAmong(previewReserve)).toEqual([
           "reserve_forever",
         ]);
       }),
@@ -559,8 +577,8 @@ describe("record reads through ContractResolver", () => {
 
   it.live("promotedAmong is empty without a versions.json", () =>
     Effect.gen(function* () {
-      const contracts = yield* resolver(recordRoot().root);
-      expect(yield* contracts.promotedAmong(reserve)).toEqual([]);
+      const contracts = yield* resolver(recordRoot("preview").root);
+      expect(yield* contracts.promotedAmong(previewReserve)).toEqual([]);
     }),
   );
 
@@ -568,32 +586,31 @@ describe("record reads through ContractResolver", () => {
     "promotedAmong of a hash the build lacks is a BlueprintError, so a refusal cannot pass it",
     () =>
       Effect.gen(function* () {
-        const contracts = yield* resolver(recordRoot().root);
+        const contracts = yield* resolver(recordRoot("preview").root);
         const error = yield* Effect.flip(
           contracts.promotedAmong(new Set(["ab".repeat(28)])),
         );
-        expect(error.reason).toContain(BUILD_PLUTUS);
+        expect(error.reason).toContain(previewBuildPath);
       }),
   );
-
-  const mainGovAuth = titled(MAIN_GOV_AUTH).hash;
 
   it.live(
     "liveHashOf is the record's hash of a build validator that versions.json promotes",
     () =>
       Effect.gen(function* () {
-        const { root, dir } = recordRoot();
-        writeJson(
-          dir,
-          "plutus.json",
-          recordWithout({}, new Map([[MAIN_GOV_AUTH, "ff".repeat(28)]])),
-        );
+        const { root, dir } = recordRoot("preview");
+        writeJson(dir, "plutus.json", {
+          ...previewBuild,
+          validators: previewBuild.validators.map((v) =>
+            v.title === MAIN_GOV_AUTH ? { ...v, hash: "ff".repeat(28) } : v,
+          ),
+        });
         writeJson(dir, "versions.json", {
           promoted: ["main_gov_auth"],
           staged: [],
         });
         const contracts = yield* resolver(root);
-        expect(yield* contracts.liveHashOf(mainGovAuth)).toEqual(
+        expect(yield* contracts.liveHashOf(previewMainGovAuth)).toEqual(
           Option.some("ff".repeat(28)),
         );
         expect(yield* contracts.isPromoted("main_gov_auth")).toBe(true);
@@ -604,15 +621,18 @@ describe("record reads through ContractResolver", () => {
     "liveHashOf is None when versions.json does not promote it, whatever plutus.json holds",
     () =>
       Effect.gen(function* () {
-        const { root, dir } = recordRoot();
-        writeJson(
-          dir,
-          "plutus.json",
-          recordWithout({}, new Map([[MAIN_GOV_AUTH, "ff".repeat(28)]])),
-        );
+        const { root, dir } = recordRoot("preview");
+        writeJson(dir, "plutus.json", {
+          ...previewBuild,
+          validators: previewBuild.validators.map((v) =>
+            v.title === MAIN_GOV_AUTH ? { ...v, hash: "ff".repeat(28) } : v,
+          ),
+        });
         writeJson(dir, "versions.json", { promoted: [], staged: [] });
         const contracts = yield* resolver(root);
-        expect(yield* contracts.liveHashOf(mainGovAuth)).toEqual(Option.none());
+        expect(yield* contracts.liveHashOf(previewMainGovAuth)).toEqual(
+          Option.none(),
+        );
       }),
   );
 
@@ -620,14 +640,34 @@ describe("record reads through ContractResolver", () => {
     "liveHashOf of a promoted validator plutus.json lacks is a BlueprintError",
     () =>
       Effect.gen(function* () {
-        const { root, dir } = recordRoot();
+        const { root, dir } = recordRoot("preview");
         writeJson(dir, "versions.json", {
           promoted: ["main_gov_auth"],
           staged: [],
         });
         const contracts = yield* resolver(root);
-        const error = yield* Effect.flip(contracts.liveHashOf(mainGovAuth));
+        const error = yield* Effect.flip(
+          contracts.liveHashOf(previewMainGovAuth),
+        );
         expect(error.reason).toContain(MAIN_GOV_AUTH);
+      }),
+  );
+
+  it.live(
+    "emulator has no record: isPromoted, promotedAmong and liveHashOf ignore stray files",
+    () =>
+      Effect.gen(function* () {
+        const { root, dir } = recordRoot("emulator");
+        writeJson(dir, "versions.json", {
+          promoted: ["reserve_forever", "main_gov_auth"],
+          staged: [],
+        });
+        const contracts = yield* resolver(root, "emulator");
+        expect(yield* contracts.isPromoted("main_gov_auth")).toBe(false);
+        expect(yield* contracts.promotedAmong(reserve)).toEqual([]);
+        expect(yield* contracts.liveHashOf(titled(MAIN_GOV_AUTH).hash)).toEqual(
+          Option.none(),
+        );
       }),
   );
 });

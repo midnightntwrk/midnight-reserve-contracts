@@ -153,12 +153,16 @@ describe("CNight minting proxy chain", () => {
         ]);
       });
       fundingUtxos.forEach((utxo) => emulator.addUtxo(utxo));
+      const [funding0, funding1, funding2, funding3] = fundingUtxos;
+      if (!funding0 || !funding1 || !funding2 || !funding3) {
+        expect.fail("expected 4 funding UTxOs");
+      }
 
       // ===== Phase 2: Verify lockdown — minting FAILS =====
 
       const lockdownMintTx = blaze
         .newTransaction()
-        .addInput(fundingUtxos[0])
+        .addInput(funding0)
         .addReferenceInput(mainUtxo)
         .addMint(proxyPolicyId, new Map([[assetName, 1n]]), redeemer)
         .provideScript(mintingProxy.Script)
@@ -354,7 +358,7 @@ describe("CNight minting proxy chain", () => {
       const stageTx = applyGovernanceWitnesses(
         blaze
           .newTransaction()
-          .addInput(fundingUtxos[1])
+          .addInput(funding1)
           .addInput(stagingUtxo, stageRedeemer)
           .addReferenceInput(mainUtxo)
           .addReferenceInput(stagingGovThresholdUtxo)
@@ -411,7 +415,7 @@ describe("CNight minting proxy chain", () => {
       const promoteTx = applyGovernanceWitnesses(
         blaze
           .newTransaction()
-          .addInput(fundingUtxos[2])
+          .addInput(funding2)
           .addInput(newMainUtxo, promoteRedeemer)
           .addReferenceInput(newStagingUtxo)
           .addReferenceInput(stagingGovThresholdUtxo)
@@ -457,7 +461,7 @@ describe("CNight minting proxy chain", () => {
 
       const successMintTx = blaze
         .newTransaction()
-        .addInput(fundingUtxos[3])
+        .addInput(funding3)
         .addReferenceInput(promotedMainUtxo)
         .addMint(proxyPolicyId, new Map([[assetName, 1n]]), redeemer)
         .provideScript(mintingProxy.Script)

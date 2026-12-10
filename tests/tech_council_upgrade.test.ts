@@ -17,7 +17,7 @@ import { serialize } from "@blaze-cardano/data";
 import { Emulator } from "@blaze-cardano/emulator";
 import type { TxBuilder } from "@blaze-cardano/tx";
 import * as Contracts from "../deployed-scripts/mainnet/contract_blueprint";
-import { describe, test } from "vite-plus/test";
+import { describe, expect, test } from "vite-plus/test";
 import {
   addTwoStageState,
   buildNativeScriptFromState,
@@ -388,10 +388,14 @@ describe("Tech + Council upgrade path", () => {
       const techStagedHash = "11".repeat(28);
       const councilStagedHash = "22".repeat(28);
 
-      await stageUpdate(techActors, techStagedHash, fundingUtxos[0]);
-      await stageUpdate(councilActors, councilStagedHash, fundingUtxos[1]);
-      await promoteMain(techActors, techStagedHash, fundingUtxos[2]);
-      await promoteMain(councilActors, councilStagedHash, fundingUtxos[3]);
+      const [funding0, funding1, funding2, funding3] = fundingUtxos;
+      if (!funding0 || !funding1 || !funding2 || !funding3) {
+        expect.fail("expected 4 funding UTxOs");
+      }
+      await stageUpdate(techActors, techStagedHash, funding0);
+      await stageUpdate(councilActors, councilStagedHash, funding1);
+      await promoteMain(techActors, techStagedHash, funding2);
+      await promoteMain(councilActors, councilStagedHash, funding3);
     });
   });
 });

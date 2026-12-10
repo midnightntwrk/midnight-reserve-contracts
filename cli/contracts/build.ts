@@ -42,6 +42,7 @@ import { PlutusJson, readDeployedPlutus, validatorName } from "./snapshot-read";
 /** The aiken trace levels, as --trace takes them. */
 export const TRACE_LEVELS = ["silent", "verbose", "compact"] as const;
 
+/** An Aiken trace level accepted by `build --trace`. */
 export type TraceLevel = (typeof TRACE_LEVELS)[number];
 
 /** One build: where it runs, which profile, where the blueprint lands. */
@@ -147,7 +148,7 @@ const THRESHOLDS: readonly ValidatorMapping[] = [
   },
 ];
 
-/** Logic validators that must embed specific threshold hashes. */
+/** Logic and gov-auth validators that must embed specific threshold hashes. */
 const LOGIC_DEPENDENCIES = [
   {
     logicValidator: "permissioned.council_logic.else",
@@ -162,8 +163,37 @@ const LOGIC_DEPENDENCIES = [
     dependencyValidator: "thresholds.main_federated_ops_update_threshold.else",
   },
   {
+    logicValidator: "terms_and_conditions.terms_and_conditions_logic.else",
+    dependencyValidator: "thresholds.terms_and_conditions_threshold.else",
+  },
+  {
     logicValidator: "gov_auth.main_gov_auth.else",
     dependencyValidator: "thresholds.main_gov_threshold.else",
+  },
+  {
+    logicValidator: "gov_auth.staging_gov_auth.else",
+    dependencyValidator: "thresholds.main_gov_threshold.else",
+  },
+  {
+    logicValidator: "gov_auth.staging_gov_auth.else",
+    dependencyValidator: "thresholds.staging_gov_threshold.else",
+  },
+  {
+    logicValidator: "permissioned_v2.council_logic_v2.else",
+    dependencyValidator: "thresholds.main_council_update_threshold.else",
+  },
+  {
+    logicValidator: "permissioned_v2.tech_auth_logic_v2.else",
+    dependencyValidator: "thresholds.main_tech_auth_update_threshold.else",
+  },
+  {
+    logicValidator: "permissioned_v2.federated_ops_logic_v2.else",
+    dependencyValidator: "thresholds.main_federated_ops_update_threshold.else",
+  },
+  {
+    logicValidator:
+      "terms_and_conditions_v2.terms_and_conditions_logic_v2.else",
+    dependencyValidator: "thresholds.terms_and_conditions_threshold.else",
   },
 ] as const;
 
@@ -202,6 +232,10 @@ const replaceSectionKey = (
   );
 };
 
+/** Escape regex metacharacters in a literal string. */
+const escapeRegex = (text: string) =>
+  text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
 /** aiken.toml text with config.<network>.<key> set to hex bytes; formatting is preserved. A new section goes after the last line of the network's config block, or at the end. */
 export const withTomlHexValue = (
   content: string,
@@ -210,9 +244,11 @@ export const withTomlHexValue = (
   value: string,
 ): Result.Result<string, ConfigError> => {
   const header = `[config.${network}.${key}]`;
-  const index = content.indexOf(header);
-  if (index !== -1) {
-    const start = index + header.length;
+  const headerMatch = content.match(
+    new RegExp(`^\\s*${escapeRegex(header)}(?:\\s*(?:#.*)?)?$`, "m"),
+  );
+  if (headerMatch !== null && headerMatch.index !== undefined) {
+    const start = headerMatch.index + headerMatch[0].length;
     const tomlKey = `config.${network}.${key}`;
     return Result.flatMap(
       replaceSectionKey(content, start, "bytes", value, tomlKey),
@@ -223,13 +259,13 @@ export const withTomlHexValue = (
   const lines = content.split("\n");
   let lastNetworkLine = -1;
   for (let i = 0; i < lines.length; i++) {
-    const trimmed = lines[i].trim();
+    const trimmed = (lines[i] ?? "").trim();
     if (
       trimmed.startsWith(`[config.${network}.`) ||
       trimmed.startsWith(`[config.${network}]`)
     ) {
       let j = i + 1;
-      while (j < lines.length && !lines[j].trim().startsWith("[")) j++;
+      while (j < lines.length && !(lines[j] ?? "").trim().startsWith("[")) j++;
       lastNetworkLine = j - 1;
     }
   }
@@ -242,21 +278,24 @@ export const withTomlHexValue = (
   );
 };
 
-/** Set config.<network>.<key> in aiken.toml, written through a temp file and a rename so a crash leaves the old file intact; a FileSystem failure names the file. */
-const setTomlHexValue = (build: Build, key: string, value: string) =>
+/** Set one or more config.<network>.<key> entries in aiken.toml in a single atomic write; cleans up the temp file on failure. */
+const setTomlHexValues = (
+  build: Build,
+  entries: readonly (readonly [key: string, value: string])[],
+) =>
   Effect.gen(function* () {
+    if (entries.length === 0) return;
     const fs = yield* FileSystem.FileSystem;
     const tomlPath = resolve(build.projectRoot, TOML_FILE);
     const tmpPath = `${tomlPath}.${process.pid}.tmp`;
     const failure = (cause: PlatformError.PlatformError) =>
       new ConfigError({ source: "aiken.toml", key: "", reason: cause.message });
-    const content = yield* Effect.mapError(
-      fs.readFileString(tomlPath),
-      failure,
-    );
-    const next = yield* Effect.fromResult(
-      withTomlHexValue(content, build.network, key, value),
-    );
+    let next = yield* Effect.mapError(fs.readFileString(tomlPath), failure);
+    for (const [key, value] of entries) {
+      next = yield* Effect.fromResult(
+        withTomlHexValue(next, build.network, key, value),
+      );
+    }
     yield* Effect.mapError(
       Effect.uninterruptible(
         Effect.andThen(
@@ -265,8 +304,14 @@ const setTomlHexValue = (build: Build, key: string, value: string) =>
         ),
       ),
       failure,
+    ).pipe(
+      Effect.onError(() => Effect.ignore(fs.remove(tmpPath, { force: true }))),
     );
   });
+
+/** Set a single config.<network>.<key> in aiken.toml. */
+const setTomlHexValue = (build: Build, key: string, value: string) =>
+  setTomlHexValues(build, [[key, value]]);
 
 const validatorByTitle = (blueprint: PlutusJson, title: string) =>
   Option.fromNullishOr(blueprint.validators.find((v) => v.title === title));
@@ -294,39 +339,28 @@ export const freshBlueprint = (
     );
   });
 
-/** Copy each mapped validator's hash from the blueprint into aiken.toml; a pinned key gets its pin. */
+/** Copy each mapped validator's hash from the blueprint into aiken.toml in one atomic write; a pinned key keeps its pin. */
 const updateHashes = (
   build: Build,
   blueprint: PlutusJson,
   mappings: readonly ValidatorMapping[],
-) =>
-  Effect.forEach(
-    mappings,
-    (
-      mapping,
-    ): Effect.Effect<
-      void,
-      BlueprintError | ConfigError,
-      FileSystem.FileSystem
-    > => {
+): Effect.Effect<void, BlueprintError | ConfigError, FileSystem.FileSystem> =>
+  Effect.gen(function* () {
+    const entries: (readonly [string, string])[] = [];
+    for (const mapping of mappings) {
+      const validator = validatorByTitle(blueprint, mapping.title);
+      if (Option.isNone(validator)) {
+        return yield* new BlueprintError({
+          environment: build.network,
+          source: "build",
+          reason: `validator '${mapping.title}' not found in blueprint`,
+        });
+      }
       const pin = build.pins.get(mapping.tomlKey);
-      if (pin !== undefined)
-        return setTomlHexValue(build, mapping.tomlKey, pin);
-      return Option.match(validatorByTitle(blueprint, mapping.title), {
-        onNone: () =>
-          Effect.fail(
-            new BlueprintError({
-              environment: build.network,
-              source: "build",
-              reason: `validator '${mapping.title}' not found in blueprint`,
-            }),
-          ),
-        onSome: (validator) =>
-          setTomlHexValue(build, mapping.tomlKey, validator.hash),
-      });
-    },
-    { discard: true },
-  );
+      entries.push([mapping.tomlKey, pin ?? validator.value.hash]);
+    }
+    yield* setTomlHexValues(build, entries);
+  });
 
 /** The hashes a from-deployed build may pin: every two-stage, forever and threshold validator but cNIGHT minting's. */
 const CORE = [...TWO_STAGE, ...FOREVER, ...THRESHOLDS].filter(
@@ -345,17 +379,25 @@ export const pinnedMappings = (
       : [];
   });
 
-/** A pinned validator must compile to its deployed hash; one that does not depends on a validator compiled from new, or aiken.toml does not describe the deployment. */
+/** A pinned validator must exist in the blueprint and compile to its deployed hash; one that moves or disappears depends on a validator compiled from new, or aiken.toml does not describe the deployment. */
 export const keepsPins = (
   pins: ReadonlyMap<string, string>,
   blueprint: PlutusJson,
 ): Effect.Effect<void, PinsMoved> => {
   const moved = CORE.flatMap((mapping) => {
     const deployed = pins.get(mapping.tomlKey);
+    if (deployed === undefined) return [];
     const built = validatorByTitle(blueprint, mapping.title);
-    return deployed !== undefined &&
-      Option.isSome(built) &&
-      built.value.hash !== deployed
+    if (Option.isNone(built)) {
+      return [
+        {
+          validator: validatorName(mapping.title),
+          deployed,
+          built: "(missing from blueprint)",
+        },
+      ];
+    }
+    return built.value.hash !== deployed
       ? [
           {
             validator: validatorName(mapping.title),
@@ -409,18 +451,19 @@ export const processFailure = (
     ? `${what} was stopped: ${cause.message}`
     : `${what} could not start: ${cause.message}`;
 
-/** Exit code of a process with inherited stdout and stderr, killed on interruption; `onFailure` names the error when it gives none. */
+/** Exit code of a process with inherited stderr (and configurable stdout), killed on interruption; `onFailure` names the error when it gives none. */
 export const processExitCode = <E>(
   command: readonly [string, ...string[]],
   cwd: string,
   onFailure: (cause: PlatformError.PlatformError) => E,
+  stdout: "inherit" | "ignore" = "inherit",
 ): Effect.Effect<number, E, ChildProcessSpawner.ChildProcessSpawner> =>
   Effect.flatMap(ChildProcessSpawner.ChildProcessSpawner, (spawner) =>
     Effect.mapBoth(
       spawner.exitCode(
         ChildProcess.make(command[0], command.slice(1), {
           cwd,
-          stdout: "inherit",
+          stdout,
           stderr: "inherit",
         }),
       ),
@@ -481,10 +524,13 @@ const finalCompile = (build: Build, attempts: Ref.Ref<number>) =>
       }
     }
     const blueprint = yield* compile(build, "Final compilation");
+    yield* keepsPins(build.pins, blueprint);
     yield* output.log("Refreshing validator hashes from current blueprint...");
-    yield* updateHashes(build, blueprint, TWO_STAGE);
-    yield* updateHashes(build, blueprint, FOREVER);
-    yield* updateHashes(build, blueprint, THRESHOLDS);
+    yield* updateHashes(build, blueprint, [
+      ...TWO_STAGE,
+      ...FOREVER,
+      ...THRESHOLDS,
+    ]);
     yield* output.log(
       "Verifying logic validators reference updated threshold hashes...",
     );
@@ -604,6 +650,10 @@ export const buildContracts = (options: {
     );
     yield* output.log("==========================================");
 
+    yield* output.log("Reading hashes from deployed scripts...");
+    const deployed = yield* readDeployedPlutus(build.network);
+    const pinned = pinnedMappings(deployed.plutus, fresh);
+
     const fs = yield* FileSystem.FileSystem;
     const tomlPath = resolve(build.projectRoot, TOML_FILE);
     const backupPath = `${tomlPath}.backup.${process.pid}`;
@@ -619,17 +669,15 @@ export const buildContracts = (options: {
       ),
       () =>
         Effect.gen(function* () {
-          yield* output.log("Reading hashes from deployed scripts...");
-          const deployed = yield* readDeployedPlutus(build.network);
-          const pinned = pinnedMappings(deployed.plutus, fresh);
           yield* output.log(
             `Pinning ${pinned.length} deployed hashes; compiled from new: ${
               [...fresh].join(", ") || "(none)"
             }`,
           );
-          for (const mapping of pinned) {
-            yield* setTomlHexValue(build, mapping.tomlKey, mapping.hash);
-          }
+          yield* setTomlHexValues(
+            build,
+            pinned.map((m) => [m.tomlKey, m.hash] as const),
+          );
           yield* buildStandard({
             ...build,
             pins: new Map(pinned.map((m) => [m.tomlKey, m.hash])),
@@ -638,13 +686,7 @@ export const buildContracts = (options: {
             `Built against deployed hashes from: ${deployed.path}`,
           );
         }),
-      () =>
-        Effect.orDie(
-          Effect.andThen(
-            fs.copyFile(backupPath, tomlPath),
-            fs.remove(backupPath),
-          ),
-        ),
+      () => Effect.orDie(fs.rename(backupPath, tomlPath)),
     );
   });
 
@@ -661,7 +703,6 @@ export const generateBindings = (
   outputPath: string,
 ) =>
   Effect.gen(function* () {
-    const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
     const failure = (reason: string) =>
       new BlueprintError({ environment: env, source, reason });
     const manifest = yield* Effect.try({
@@ -677,15 +718,17 @@ export const generateBindings = (
       Schema.Struct({ bin: Schema.String }),
       (reason) => failure(`${manifest}: ${reason}`),
     );
-    const exitCode = yield* Effect.mapError(
-      spawner.exitCode(
-        ChildProcess.make(
-          process.execPath,
-          [resolve(dirname(manifest), bin), plutusPath, "-o", outputPath],
-          { stderr: "inherit" },
-        ),
-      ),
-      (cause) => failure(`blueprint generation failed: ${cause.message}`),
+    const exitCode = yield* processExitCode(
+      [
+        process.execPath,
+        resolve(dirname(manifest), bin),
+        plutusPath,
+        "-o",
+        outputPath,
+      ],
+      PROJECT_ROOT,
+      (cause) => failure(processFailure("blueprint generation", cause)),
+      "ignore",
     );
     if (exitCode !== 0) {
       return yield* failure(

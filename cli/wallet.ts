@@ -29,7 +29,7 @@ import {
   Value,
 } from "@blaze-cardano/core";
 import { Effect, Option, Result } from "effect";
-import { deployerUtxo, planningContext, Provider } from "./chain";
+import { deployerUtxo, planningContext, scriptUtxos, utxoAmong } from "./chain";
 import {
   addressOn,
   cnightAssetId,
@@ -37,6 +37,7 @@ import {
   type Environment,
   environmentOf,
   envOr,
+  type FeeTxInput,
   Profile,
 } from "./config";
 import { ContractResolver } from "./contracts/resolver";
@@ -48,7 +49,7 @@ import {
   UtxoNotFound,
 } from "./errors";
 import {
-  findMainUtxo,
+  mainUtxoAt,
   upgradeScripts,
   upgradeStateAt,
 } from "./governance/two-stage";
@@ -360,8 +361,15 @@ export const mintTcnightProgram = (input: {
 
     let action: TcnightAction = { kind: "mint", destination: mintTo };
     if (input.burn) {
+      const spendableUtxos = userUtxos.filter(
+        (utxo) =>
+          utxo.output().scriptRef() === undefined &&
+          !ctx.reserved.has(
+            `${utxo.input().transactionId()}#${utxo.input().index()}`,
+          ),
+      );
       const selected = yield* Effect.mapError(
-        Effect.fromResult(selectBurn(userUtxos, assetId, amount)),
+        Effect.fromResult(selectBurn(spendableUtxos, assetId, amount)),
         ({ held }) =>
           held === 0n
             ? UtxoNotFound.holding(user.toBech32(), assetId)
@@ -466,12 +474,12 @@ export const planMerge = (
     const merge = ctx.resolved;
     const amounts = yield* mergeAmounts(merge.utxo1, merge.utxo2, merge.cnight);
     const datum = merge.utxo1.output().datum();
-    if (datum === undefined) {
+    if (datum?.asInlineData() === undefined) {
       return yield* Result.fail(
         new DatumParseError({
           what: "forever",
           cbor: "",
-          reason: "First UTxO missing datum",
+          reason: "First UTxO missing inline datum",
         }),
       );
     }
@@ -503,19 +511,15 @@ export const planMerge = (
   });
 
 /** Merge two value-holding UTxOs at a reserve or ICS forever validator into one, under the logic the two-stage main state names; built (never submitted) and written to a file. */
-export const mergeUtxosProgram = (input: {
-  readonly network: Environment;
-  readonly outputDir: string;
-  readonly outputFile: string;
-  readonly validator: "reserve" | "ics";
-  readonly utxo1Hash: TxHash;
-  readonly utxo1Index: TxIndex;
-  readonly utxo2Hash: TxHash;
-  readonly utxo2Index: TxIndex;
-  readonly txHash: TxHash;
-  readonly txIndex: TxIndex;
-  readonly feePadding: bigint;
-}) =>
+export const mergeUtxosProgram = (
+  input: FeeTxInput & {
+    readonly validator: "reserve" | "ics";
+    readonly utxo1Hash: TxHash;
+    readonly utxo1Index: TxIndex;
+    readonly utxo2Hash: TxHash;
+    readonly utxo2Index: TxIndex;
+  },
+) =>
   Effect.gen(function* () {
     const { network, validator, utxo1Hash, utxo1Index, utxo2Hash, utxo2Index } =
       input;
@@ -529,7 +533,6 @@ export const mergeUtxosProgram = (input: {
     }
     const { txHash, txIndex } = input;
     const output = yield* Output;
-    const provider = yield* Provider;
     const blueprint = (yield* ContractResolver).contracts("actsOn");
 
     yield* output.log(`\nMerging UTxOs on ${network} network`);
@@ -546,40 +549,27 @@ export const mergeUtxosProgram = (input: {
     yield* output.log(`\nForever address: ${foreverAddress.toBech32()}`);
     yield* output.log(`Two-stage address: ${twoStageAddress.toBech32()}`);
 
-    const [foreverUtxos, twoStageUtxos] = yield* Effect.all(
-      [
-        provider.unspentOutputs(foreverAddress),
-        provider.unspentOutputs(twoStageAddress),
-      ],
-      { concurrency: "unbounded" },
+    const utxosAt = yield* scriptUtxos(
+      { forever: forever.Script, twoStage: twoStage.Script },
+      networkId,
     );
+    const foreverUtxos = utxosAt("forever");
+    const twoStageUtxos = utxosAt("twoStage");
     yield* output.log("\nFound contract UTxOs:");
     yield* output.log(`  Forever: ${foreverUtxos.length}`);
     yield* output.log(`  Two-stage: ${twoStageUtxos.length}`);
-    const twoStageMainUtxo = findMainUtxo(
+    const twoStageMainUtxo = yield* mainUtxoAt(
       twoStageUtxos,
-      twoStage.Script.hash(),
+      twoStage.Script,
+      networkId,
     );
-    if (twoStageMainUtxo === undefined) {
-      return yield* UtxoNotFound.holding(
-        twoStageAddress.toBech32(),
-        `${twoStage.Script.hash()}.main`,
-      );
-    }
-    const foreverUtxo = (hash: TxHash, index: TxIndex) => {
-      const found = foreverUtxos.find(
-        (utxo) =>
-          String(utxo.input().transactionId()) === hash &&
-          utxo.input().index() === BigInt(index),
-      );
-      return found === undefined
-        ? Effect.fail(
-            UtxoNotFound.byRef(`${hash}#${index}`, foreverAddress.toBech32()),
-          )
-        : Effect.succeed(found);
-    };
-    const utxo1 = yield* foreverUtxo(utxo1Hash, utxo1Index);
-    const utxo2 = yield* foreverUtxo(utxo2Hash, utxo2Index);
+    const foreverWallet = { address: foreverAddress, utxos: foreverUtxos };
+    const utxo1 = yield* Effect.fromResult(
+      utxoAmong(foreverWallet, utxo1Hash, utxo1Index),
+    );
+    const utxo2 = yield* Effect.fromResult(
+      utxoAmong(foreverWallet, utxo2Hash, utxo2Index),
+    );
 
     yield* output.log("\nReading two-stage upgrade state...");
     const { logicHash, mitigationLogicHash, logicRound } =

@@ -41,7 +41,7 @@ export const deployScenario = (
     utxos: [
       at("f0".repeat(32), 0, 1_000_000_000n),
       ...[...new Set(profileRefs)].sort().map((ref) => {
-        const [txId, index] = ref.split("#");
+        const [txId = "", index = "0"] = ref.split("#");
         return at(
           txId,
           Number(index),

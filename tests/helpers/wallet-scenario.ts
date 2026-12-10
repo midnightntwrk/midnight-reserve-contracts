@@ -92,14 +92,15 @@ export const walletScenario = (contracts: {
         address: PaymentAddress(address.toBech32()),
         value: {
           coins,
-          assets:
-            assets === undefined
-              ? undefined
-              : new Map(
+          ...(assets !== undefined
+            ? {
+                assets: new Map(
                   Object.entries(assets).map(([id, n]) => [AssetId(id), n]),
                 ),
+              }
+            : {}),
         },
-        datum: datum?.toCore(),
+        ...(datum !== undefined ? { datum: datum.toCore() } : {}),
       },
     ]);
   const twoStage = addressFromValidator(

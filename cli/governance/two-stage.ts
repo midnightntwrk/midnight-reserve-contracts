@@ -30,7 +30,12 @@ import {
   planningContext,
   scriptUtxos,
 } from "../chain";
-import { DeployerAddress, type Environment, environmentOf } from "../config";
+import {
+  DeployerAddress,
+  type Environment,
+  environmentOf,
+  type FeeTxInput,
+} from "../config";
 import {
   type Blueprint,
   type ContractInstances,
@@ -49,12 +54,7 @@ import {
   PreconditionFailed,
   UtxoNotFound,
 } from "../errors";
-import {
-  type ScriptHash,
-  type TxHash,
-  type TxIndex,
-  txFilePath,
-} from "../input";
+import { type ScriptHash, txFilePath } from "../input";
 import { Output } from "../output";
 import {
   compileReported,
@@ -75,10 +75,11 @@ export const MAIN_TOKEN_HEX = toHex(new TextEncoder().encode("main"));
 /** Hex of the "staging" NFT name every two-stage contract mints. */
 export const STAGING_TOKEN_HEX = toHex(new TextEncoder().encode("staging"));
 
-/** The UTxO holding the "main" NFT of this two-stage policy. */
-export const findMainUtxo = (
+/** The UTxO holding the named token (`"main"` or `"staging"`) of this two-stage policy. */
+const findStageUtxo = (
   utxos: readonly TransactionUnspentOutput[],
   policyId: string,
+  tokenHex: string,
 ): TransactionUnspentOutput | undefined =>
   utxos.find(
     (utxo) =>
@@ -86,8 +87,15 @@ export const findMainUtxo = (
         .output()
         .amount()
         .multiasset()
-        ?.get(AssetId(policyId + MAIN_TOKEN_HEX)) === 1n,
+        ?.get(AssetId(policyId + tokenHex)) === 1n,
   );
+
+/** The UTxO holding the "main" NFT of this two-stage policy. */
+export const findMainUtxo = (
+  utxos: readonly TransactionUnspentOutput[],
+  policyId: string,
+): TransactionUnspentOutput | undefined =>
+  findStageUtxo(utxos, policyId, MAIN_TOKEN_HEX);
 
 /** The UTxO among `utxos` holding the "main" NFT of the two-stage script, or UtxoNotFound at its address. */
 export const mainUtxoAt = (
@@ -136,10 +144,16 @@ export const upgradeStateAt = (
     }),
   );
 
+const VERSION_SUFFIX = /^([2-9]|[1-9][0-9]+)$/;
+
 /** Whether `name` is a logic of `track`: `<track>_logic`, or `<track>_logic_v<N>` for any N from 2 up. */
-export const isTrackLogic = (track: string, name: string): boolean =>
-  name === `${track}_logic` ||
-  new RegExp(`^${track}_logic_v([2-9]|[1-9][0-9]+)$`).test(name);
+export const isTrackLogic = (track: string, name: string): boolean => {
+  if (name === `${track}_logic`) return true;
+  const prefix = `${track}_logic_v`;
+  return (
+    name.startsWith(prefix) && VERSION_SUFFIX.test(name.slice(prefix.length))
+  );
+};
 
 /** The logic and mitigation logic scripts an UpgradeState names, from the blueprint; `expected` describes the logic the unknown-logic error asks for. */
 export const upgradeScripts = (
@@ -232,7 +246,7 @@ export const planRegisterGovAuth = (
   expectedWitnesses: witnessCount(UNSIGNED, 0),
 });
 
-/** Register the main and staging gov-auth stake credentials, refused when the chain already has either; the deployer wallet pays and takes the change; built (never submitted), unsigned, and written to a file. */
+/** Register the main and staging gov-auth stake credentials; the ledger refuses an already-registered credential; the deployer wallet pays and takes the change; built (never submitted), unsigned, and written to a file. */
 export const registerGovAuthProgram = (input: {
   readonly network: Environment;
   readonly outputDir: string;
@@ -357,17 +371,9 @@ export const twoStageTarget = (twoStage: Script, networkId: NetworkId) =>
   Effect.gen(function* () {
     const utxosAt = yield* scriptUtxos({ twoStage }, networkId);
     const policyId = twoStage.hash();
-    const holding = (tokenHex: string) =>
-      utxosAt("twoStage").find(
-        (utxo) =>
-          utxo
-            .output()
-            .amount()
-            .multiasset()
-            ?.get(AssetId(policyId + tokenHex)) === 1n,
-      );
-    const mainUtxo = holding(MAIN_TOKEN_HEX);
-    const stagingUtxo = holding(STAGING_TOKEN_HEX);
+    const utxos = utxosAt("twoStage");
+    const mainUtxo = findStageUtxo(utxos, policyId, MAIN_TOKEN_HEX);
+    const stagingUtxo = findStageUtxo(utxos, policyId, STAGING_TOKEN_HEX);
     if (mainUtxo === undefined || stagingUtxo === undefined) {
       return yield* UtxoNotFound.holding(
         addressFromValidator(networkId, twoStage).toBech32(),
@@ -477,14 +483,8 @@ export const planPromote = (ctx: PlanningContext<Upgrade>): TxPlan => {
 };
 
 /** The flags of a stage or a promote. */
-interface UpgradeInput {
-  readonly network: Environment;
-  readonly outputDir: string;
-  readonly outputFile: string;
+interface UpgradeInput extends FeeTxInput {
   readonly validator: UpgradableValidator;
-  readonly txHash: TxHash;
-  readonly txIndex: TxIndex;
-  readonly feePadding: bigint;
   readonly sign: boolean;
 }
 
@@ -596,8 +596,10 @@ export const stageUpgradeProgram = (
     const recorded = yield* resolver.recordedNameOf(newLogicHash);
     let name: string;
     let copy: Option.Option<RecordUpdate> = Option.none();
+    let restage = false;
     if (Option.isSome(recorded)) {
       name = recorded.value;
+      restage = yield* resolver.isPromoted(name);
     } else {
       const built = yield* resolver.builtNameOf(newLogicHash);
       if (Option.isNone(built)) {
@@ -613,7 +615,7 @@ export const stageUpgradeProgram = (
         });
       }
       name = built.value;
-      if (yield* resolver.isPromoted(name)) {
+      if (resolver.hasRecord && (yield* resolver.isPromoted(name))) {
         return yield* new PreconditionFailed({
           command,
           refusal: {
@@ -635,7 +637,6 @@ export const stageUpgradeProgram = (
       }
     }
     yield* output.log(`Using UTxO: ${txHash}#${txIndex}`);
-    const restage = yield* resolver.isPromoted(name);
     if (restage) {
       yield* output.log(
         `\n  Re-staging promoted validator: ${name} (${newLogicHash})`,
@@ -698,13 +699,13 @@ export const stageUpgradeProgram = (
       },
     });
     const tx = yield* compileReported(planStage(ctx), ctx);
+    yield* applyRecord(network, record);
     yield* signAndWrite(
       tx,
       txFilePath(input),
       signer,
       "Stage Upgrade Transaction",
     );
-    yield* applyRecord(network, record);
     return tx;
   });
 
@@ -792,13 +793,13 @@ export const promoteUpgradeProgram = (input: UpgradeInput) =>
       },
     });
     const tx = yield* compileReported(planPromote(ctx), ctx);
+    yield* applyRecord(network, record);
     yield* signAndWrite(
       tx,
       txFilePath(input),
       signer,
       "Promote Upgrade Transaction",
     );
-    yield* applyRecord(network, record);
     return tx;
   });
 
@@ -835,15 +836,9 @@ export const planRegisterScript = (
  * unsigned, and written to a file; a credential already registered is
  * refused by the ledger.
  */
-export const registerLogicProgram = (input: {
-  readonly network: Environment;
-  readonly outputDir: string;
-  readonly outputFile: string;
-  readonly txHash: TxHash;
-  readonly txIndex: TxIndex;
-  readonly feePadding: bigint;
-  readonly logicHash: ScriptHash;
-}) =>
+export const registerLogicProgram = (
+  input: FeeTxInput & { readonly logicHash: ScriptHash },
+) =>
   Effect.gen(function* () {
     const command = "register-logic";
     const { network, txHash, txIndex, logicHash } = input;
@@ -854,19 +849,26 @@ export const registerLogicProgram = (input: {
     yield* output.log(`Using UTxO: ${txHash}#${txIndex}`);
 
     const resolver = yield* ContractResolver;
-    const blueprint = resolver.contracts("actsOn");
-    const script = yield* blueprint
-      .scriptByHash(logicHash, "")
-      .pipe(
-        Effect.catchTag("BlueprintError", () =>
-          resolver
-            .contracts("creates")
-            .scriptByHash(
-              logicHash,
-              `logic ${logicHash} is in neither the record of ${network} nor the ${resolver.build.profile} build (${resolver.build.plutusPath})`,
+    const buildBlueprint = resolver.contracts("creates");
+    const missingFromBuild = resolver.hasRecord
+      ? `logic ${logicHash} is in neither the record of ${network} nor the ${resolver.build.profile} build (${resolver.build.plutusPath})`
+      : `logic ${logicHash} is not in the ${resolver.build.profile} build (${resolver.build.plutusPath})`;
+    const { script, blueprint } = yield* resolver.hasRecord
+      ? Effect.map(
+          resolver.contracts("actsOn").scriptByHash(logicHash, ""),
+          (s) => ({ script: s, blueprint: resolver.contracts("actsOn") }),
+        ).pipe(
+          Effect.catchTag("BlueprintError", () =>
+            Effect.map(
+              buildBlueprint.scriptByHash(logicHash, missingFromBuild),
+              (s) => ({ script: s, blueprint: buildBlueprint }),
             ),
-        ),
-      );
+          ),
+        )
+      : Effect.map(
+          buildBlueprint.scriptByHash(logicHash, missingFromBuild),
+          (s) => ({ script: s, blueprint: buildBlueprint }),
+        );
     const { address: deployer, utxo: feeUtxo } = yield* deployerUtxo(
       txHash,
       txIndex,

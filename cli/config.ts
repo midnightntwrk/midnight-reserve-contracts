@@ -33,9 +33,12 @@ import {
   type Hash32,
   parseCandidates,
   parseHash32,
+  parseKeyAddress,
+  parseScriptHash,
   parseSigners,
   parseTxHash,
   parseTxIndex,
+  type ScriptHash,
   type TxHash,
   type TxIndex,
   ZERO_HASH32,
@@ -90,7 +93,18 @@ export const ENVIRONMENTS = [
   "mainnet",
 ] as const;
 
+/** A target deployment environment, as `--network` takes it. */
 export type Environment = (typeof ENVIRONMENTS)[number];
+
+/** The common flags of a command that builds a transaction paid from a deployer UTxO. */
+export interface FeeTxInput {
+  readonly network: Environment;
+  readonly outputDir: string;
+  readonly outputFile: string;
+  readonly txHash: TxHash;
+  readonly txIndex: TxIndex;
+  readonly feePadding: bigint;
+}
 
 /** The aiken.toml profiles (`[config.<profile>]`) a build compiles for. */
 export const PROFILES = [
@@ -104,6 +118,7 @@ export const PROFILES = [
   "mainnet",
 ] as const;
 
+/** A profile name in `aiken.toml` (`[config.<profile>]`). */
 export type ProfileName = (typeof PROFILES)[number];
 
 /** The NetworkId of an environment and its aiken.toml section; the emulator uses the default profile. */
@@ -178,7 +193,7 @@ export type NetworkConfig = {
 } & {
   readonly [K in OneShot as `${K}_index`]: TxIndex;
 } & {
-  readonly cnight_policy: string;
+  readonly cnight_policy: ScriptHash;
   readonly cnight_name: string;
 };
 
@@ -199,7 +214,7 @@ export const cnightAssetId = (config: NetworkConfig): AssetId =>
 type Table = Record<string, unknown>;
 
 const isTable = (value: unknown): value is Table =>
-  typeof value === "object" && value !== null;
+  typeof value === "object" && value !== null && !Array.isArray(value);
 
 const invalid = (key: string, reason: string) =>
   new ConfigError({ source: "aiken.toml", key, reason });
@@ -208,7 +223,9 @@ const tableField = (source: Table, key: string, parent: string) => {
   const value = source[key];
   return isTable(value)
     ? Effect.succeed(value)
-    : Effect.fail(invalid(`${parent}.${key}`, "expected a table"));
+    : Effect.fail(
+        invalid(parent ? `${parent}.${key}` : key, "expected a table"),
+      );
 };
 
 const HEX_BYTES = /^[0-9a-fA-F]*$/;
@@ -269,9 +286,20 @@ export const parseNetworkConfig = (
     if (typeof cnightName !== "string") {
       return yield* invalid(`${path}.cnight_name`, "expected a string");
     }
+    if (Buffer.byteLength(cnightName, "utf8") > 32) {
+      return yield* invalid(
+        `${path}.cnight_name`,
+        "asset name must be at most 32 UTF-8 bytes",
+      );
+    }
+    const cnightPolicyHex = yield* bytesField(profile, "cnight_policy", path);
+    const cnightPolicy = yield* Effect.mapError(
+      Effect.fromResult(parseScriptHash(cnightPolicyHex)),
+      (reason) => invalid(`${path}.cnight_policy.bytes`, reason),
+    );
     return {
       ...Object.fromEntries(refs.flat()),
-      cnight_policy: yield* bytesField(profile, "cnight_policy", path),
+      cnight_policy: cnightPolicy,
       cnight_name: cnightName,
     } as NetworkConfig;
   });
@@ -420,21 +448,12 @@ export class DeployerAddress extends Context.Service<
                 `required for non-local environment '${environment}'`,
               );
         }
-        const address = yield* Effect.try({
-          try: () => Address.fromBech32(text.value),
-          catch: (cause) =>
-            envError(
-              "DEPLOYER_ADDRESS",
-              `'${text.value}' is not a bech32 address: ${cause instanceof Error ? cause.message : String(cause)}`,
-            ),
-        });
-        const { networkId } = environmentOf(environment);
-        return address.getNetworkId() === networkId
-          ? address
-          : yield* envError(
-              "DEPLOYER_ADDRESS",
-              `'${text.value}' is a ${NetworkId[address.getNetworkId()]} address; ${environment} is on ${NetworkId[networkId]}`,
-            );
+        return yield* Effect.mapError(
+          Effect.flatMap(parseKeyAddress(text.value), (address) =>
+            addressOn(address, environment),
+          ),
+          (reason) => envError("DEPLOYER_ADDRESS", reason),
+        );
       }),
     });
 }
@@ -460,16 +479,7 @@ export const initialTermsAndConditions: Effect.Effect<
   { readonly hash: Hash32; readonly link: string },
   ConfigError
 > = Effect.all({
-  hash: Effect.flatMap(
-    optionalString("TERMS_AND_CONDITIONS_INITIAL_HASH"),
-    Option.match({
-      onNone: () => Effect.succeed(ZERO_HASH32),
-      onSome: (text) =>
-        Effect.mapError(Effect.fromResult(parseHash32(text)), (reason) =>
-          envError("TERMS_AND_CONDITIONS_INITIAL_HASH", reason),
-        ),
-    }),
-  ),
+  hash: envOr("TERMS_AND_CONDITIONS_INITIAL_HASH", parseHash32, ZERO_HASH32),
   link: Effect.map(
     optionalString("TERMS_AND_CONDITIONS_INITIAL_LINK"),
     Option.match({

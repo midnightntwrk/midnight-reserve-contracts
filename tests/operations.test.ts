@@ -9,7 +9,7 @@
  * the v1 federated-ops logic's migration and a cNIGHT run whose logic
  * fails.
  */
-import { mkdtempSync, readFileSync } from "fs";
+import { mkdtempSync, readFileSync, rmSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 import {
@@ -24,7 +24,7 @@ import {
 import { serialize } from "@blaze-cardano/data";
 import { Emulator, EmulatorProvider } from "@blaze-cardano/emulator";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { describe, expect, it } from "@effect/vitest";
+import { afterAll, describe, expect, it } from "@effect/vitest";
 import { ConfigProvider, Effect, Layer, Option } from "effect";
 import * as Contracts from "../contract_blueprint";
 import { Provider } from "../cli/chain";
@@ -55,6 +55,8 @@ import { captureOutput } from "./helpers/output";
 import { planJson } from "./helpers/wallet-scenario";
 
 const tmp = mkdtempSync(join(tmpdir(), "operations-"));
+
+afterAll(() => rmSync(tmp, { recursive: true, force: true }));
 
 /** What a test seeds: the reward accounts registered on the ledger, and the logics the federated-ops and cNIGHT mint main states name (by default the v2 federated-ops logic and the cNIGHT mint logic). */
 interface Seed {
@@ -204,7 +206,7 @@ describe("plans equal the reference's for the same inputs (L2)", () => {
         frozen(base, "migrate-federated-ops", migration(base)),
       );
       expect(planJson(plan)).toBe(golden("migrate-federated-ops"));
-      expect(plan.outputs[0].datum()?.asInlineData()?.toCbor()).toBe(
+      expect(plan.outputs[0]?.datum()?.asInlineData()?.toCbor()).toBe(
         serialize(Contracts.FederatedOpsV2, [
           base.scenario.federatedOpsV1[0],
           "",
@@ -348,7 +350,9 @@ describe("each command's transaction is accepted by the emulator ledger (L3)", (
     registered?: Seed["registered"],
   ) =>
     Effect.gen(function* () {
-      const base = yield* setup({ registered });
+      const base = yield* setup(
+        registered === undefined ? undefined : { registered },
+      );
       const tx = yield* command(base);
       yield* Effect.provide(
         signAndSubmitProgram({

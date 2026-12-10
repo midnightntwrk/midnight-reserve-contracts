@@ -100,17 +100,22 @@ const multisigError = (datum: PlutusData) => (reason: string) =>
     reason,
   });
 
-/** The entries of a CBOR map of bytes to bytes, duplicates kept; each key is "8200581c" and the payment hash. */
-const readSignerMap = (cbor: HexBlob): Signer[] => {
+/** The entries of a CBOR map of bytes to bytes, duplicates kept; each key is "8200581c" and a 28-byte payment hash. */
+const readSignerMap = (cbor: HexBlob): Result.Result<Signer[], string> => {
   const reader = new CborReader(cbor);
   reader.readStartMap();
   const signers: Signer[] = [];
   while (reader.peekState() !== CborReaderState.EndMap) {
     const key = toHex(reader.readByteString());
     const value = toHex(reader.readByteString());
+    if (key.length !== 64 || !key.startsWith("8200581c")) {
+      return Result.fail(
+        `expected signer key to be 32 bytes prefixed with '8200581c', got '${key}'`,
+      );
+    }
     signers.push({ paymentHash: key.slice(8), sr25519Key: value });
   }
-  return signers;
+  return Result.succeed(signers);
 };
 
 /** The signers of a VersionedMultisig [[total_signers, signers], logic_round], duplicates included; at least one. */
@@ -131,11 +136,12 @@ export const decodeSigners = (
     if (map.asMap() === undefined) {
       return yield* error("expected a map of signers");
     }
-    const signers = yield* Effect.try({
+    const decoded = yield* Effect.try({
       try: () => readSignerMap(map.toCbor()),
       catch: (cause) =>
         error(cause instanceof Error ? cause.message : String(cause)),
     });
+    const signers = yield* Effect.mapError(Effect.fromResult(decoded), error);
     return Arr.isReadonlyArrayNonEmpty(signers)
       ? signers
       : yield* error("no signers in the map");
@@ -143,6 +149,28 @@ export const decodeSigners = (
 
 const signersIssue = (issue: string) =>
   Result.fail(new InputParseError({ source: "signers", issues: [issue] }));
+
+const HASH_28 = /^[0-9a-fA-F]{56}$/;
+const EVEN_HEX = /^(?:[0-9a-fA-F]{2})+$/;
+
+/** Validate that every signer carries a 28-byte payment hash and even-length hex sr25519 key before writing CBOR. */
+const checkSignersHex = (
+  signers: readonly Signer[],
+): Result.Result<void, InputParseError> => {
+  for (const signer of signers) {
+    if (!HASH_28.test(signer.paymentHash)) {
+      return signersIssue(
+        `payment hash must be 56 hex characters, got '${signer.paymentHash}'`,
+      );
+    }
+    if (!EVEN_HEX.test(signer.sr25519Key)) {
+      return signersIssue(
+        `sr25519 key must be valid even-length hex, got '${signer.sr25519Key}'`,
+      );
+    }
+  }
+  return Result.void;
+};
 
 /** Write `signers` as a definite map of bytes to bytes, duplicate keys kept; `key` gives each key's hex. */
 const writeSignerMap = (
@@ -162,44 +190,48 @@ export const encodeMultisigState = (
   round: bigint = 0n,
   totalSigners: bigint = BigInt(signers.length),
 ): Result.Result<PlutusData, InputParseError> =>
-  signers.length > 255
-    ? signersIssue("too many signers for simple CBOR encoding")
-    : totalSigners > 255n
-      ? signersIssue("total signers too large for simple encoding")
-      : round > 23n
-        ? signersIssue("round value too large for simple encoding")
-        : Result.succeed(
-            PlutusData.fromCbor(
-              writeSignerMap(
-                new CborWriter()
-                  .writeStartArray()
-                  .writeStartArray()
-                  .writeInt(totalSigners),
-                signers,
-                (s) => `8200581c${s.paymentHash}`,
-              )
-                .writeEndArray()
-                .writeInt(round)
-                .writeEndArray()
-                .encodeAsHex(),
+  Result.flatMap(checkSignersHex(signers), () =>
+    signers.length > 255
+      ? signersIssue("too many signers for simple CBOR encoding")
+      : totalSigners < 0n || totalSigners > 255n
+        ? signersIssue("total signers out of range (0..255)")
+        : round < 0n
+          ? signersIssue("round value must be non-negative")
+          : Result.succeed(
+              PlutusData.fromCbor(
+                writeSignerMap(
+                  new CborWriter()
+                    .writeStartArray()
+                    .writeStartArray()
+                    .writeInt(totalSigners),
+                  signers,
+                  (s) => `8200581c${s.paymentHash}`,
+                )
+                  .writeEndArray()
+                  .writeInt(round)
+                  .writeEndArray()
+                  .encodeAsHex(),
+              ),
             ),
-          );
+  );
 
 /** PermissionedRedeemer, the map payment hash to sr25519 key, with duplicate keys kept. */
 export const encodeRedeemerMap = (
   signers: readonly Signer[],
 ): Result.Result<PlutusData, InputParseError> =>
-  signers.length > 255
-    ? signersIssue("too many signers for simple CBOR encoding")
-    : Result.succeed(
-        PlutusData.fromCbor(
-          writeSignerMap(
-            new CborWriter(),
-            signers,
-            (s) => s.paymentHash,
-          ).encodeAsHex(),
+  Result.flatMap(checkSignersHex(signers), () =>
+    signers.length > 255
+      ? signersIssue("too many signers for simple CBOR encoding")
+      : Result.succeed(
+          PlutusData.fromCbor(
+            writeSignerMap(
+              new CborWriter(),
+              signers,
+              (s) => s.paymentHash,
+            ).encodeAsHex(),
+          ),
         ),
-      );
+  );
 
 // terms and conditions
 
@@ -267,13 +299,11 @@ const decodeCandidate = (
     if (keys === undefined) {
       return yield* Result.fail("invalid CandidateKey list");
     }
-    const candidate = {
-      sidechain_pub_key: yield* bytesField(tuple.get(0), "sidechainPubKey"),
-      aura_pub_key: "",
-      grandpa_pub_key: "",
-      beefy_pub_key: "",
-      babe_pub_key: undefined as string | undefined,
-    };
+    const sidechainPubKey = yield* bytesField(tuple.get(0), "sidechainPubKey");
+    let auraPubKey: string | undefined;
+    let grandpaPubKey: string | undefined;
+    let beefyPubKey: string | undefined;
+    let babePubKey: string | undefined;
     for (let i = 0; i < keys.getLength(); i++) {
       const key = keys.get(i).asList();
       if (key === undefined || key.getLength() !== 2) {
@@ -281,16 +311,30 @@ const decodeCandidate = (
       }
       const id = yield* bytesField(key.get(0), "candidateKey.id");
       const value = yield* bytesField(key.get(1), "candidateKey.value");
-      if (id === KEY_IDS.aura) candidate.aura_pub_key = value;
-      else if (id === KEY_IDS.gran) candidate.grandpa_pub_key = value;
-      else if (id === KEY_IDS.beef) candidate.beefy_pub_key = value;
-      else if (id === KEY_IDS.babe) candidate.babe_pub_key = value;
+      if (id === KEY_IDS.aura) auraPubKey = value;
+      else if (id === KEY_IDS.gran) grandpaPubKey = value;
+      else if (id === KEY_IDS.beef) beefyPubKey = value;
+      else if (id === KEY_IDS.babe) babePubKey = value;
       else return yield* Result.fail(`CandidateKey: unknown key id ${id}`);
     }
-    const { babe_pub_key, ...required } = candidate;
-    return babe_pub_key === undefined
+    if (auraPubKey === undefined) {
+      return yield* Result.fail("CandidateKey: missing required key 'aura'");
+    }
+    if (grandpaPubKey === undefined) {
+      return yield* Result.fail("CandidateKey: missing required key 'gran'");
+    }
+    if (beefyPubKey === undefined) {
+      return yield* Result.fail("CandidateKey: missing required key 'beef'");
+    }
+    const required: PermissionedCandidate = {
+      sidechain_pub_key: sidechainPubKey,
+      aura_pub_key: auraPubKey,
+      grandpa_pub_key: grandpaPubKey,
+      beefy_pub_key: beefyPubKey,
+    };
+    return babePubKey === undefined
       ? required
-      : { ...required, babe_pub_key };
+      : { ...required, babe_pub_key: babePubKey };
   });
 
 const decodeCandidates = (
@@ -350,7 +394,12 @@ export const candidateToPermissionedDatum = (
     [KEY_IDS.gran, candidate.grandpa_pub_key],
     [KEY_IDS.beef, candidate.beefy_pub_key],
     ...(candidate.babe_pub_key
-      ? [[KEY_IDS.babe, candidate.babe_pub_key] as Contracts.CandidateKey]
+      ? [
+          [
+            KEY_IDS.babe,
+            candidate.babe_pub_key,
+          ] satisfies Contracts.CandidateKey,
+        ]
       : []),
   ],
 ];

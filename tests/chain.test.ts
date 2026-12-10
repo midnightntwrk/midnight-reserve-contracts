@@ -1,6 +1,9 @@
 import {
   type Transaction,
-  type TransactionUnspentOutput,
+  TransactionId,
+  TransactionInput,
+  TransactionOutput,
+  TransactionUnspentOutput,
   Value,
 } from "@blaze-cardano/core";
 import { Emulator, EmulatorProvider } from "@blaze-cardano/emulator";
@@ -9,8 +12,11 @@ import { Kupmios } from "@blaze-cardano/query";
 import { describe, expect, it } from "@effect/vitest";
 import { ConfigProvider, Effect, Layer } from "effect";
 import { HttpClient, HttpClientResponse } from "effect/http";
-import { Provider } from "../cli/chain";
-import type { Environment } from "../cli/config";
+import { collateralAmong, Provider } from "../cli/chain";
+import type { Environment, NetworkConfig } from "../cli/config";
+import { renderError } from "../cli/errors";
+import { parseTxHash, parseTxIndex } from "../cli/input";
+import { Result } from "effect";
 
 it.live("a public network connects through Kupmios: KUPO_URL must be set", () =>
   Effect.gen(function* () {
@@ -62,7 +68,7 @@ const GENESIS = {
 const KUPO_POINTS = [
   { slot_no: 300, header_hash: "cc".repeat(32) },
   { slot_no: 200, header_hash: "bb".repeat(32) },
-];
+] as const;
 
 /**
  * Endpoints for `environment`: an Ogmios whose Shelley genesis is `genesis`
@@ -216,6 +222,41 @@ describe("the endpoints' chain must be --network's", () => {
         expect(signed()).toBe(false);
       }),
   );
+
+  it.live(
+    "trailing slashes on KUPO_URL are stripped before querying /checkpoints",
+    () =>
+      Effect.gen(function* () {
+        const urls: string[] = [];
+        const ogmios = {
+          url: "ws://ogmios.invalid",
+          queryNetworkGenesisConfiguration: async () => GENESIS.preview,
+          findIntersection: async () => ({}),
+        } as unknown as Unwrapped.Ogmios;
+        const kupo = Layer.succeed(HttpClient.HttpClient)(
+          HttpClient.make((request) => {
+            urls.push(request.url);
+            return Effect.succeed(
+              HttpClientResponse.fromWeb(
+                request,
+                new Response(JSON.stringify(KUPO_POINTS), { status: 200 }),
+              ),
+            );
+          }),
+        );
+        yield* Effect.provide(
+          Effect.flatMap(Provider, () => Effect.void),
+          Layer.provide(
+            Provider.kupmios(
+              "preview",
+              new Kupmios("http://kupo.invalid///", ogmios),
+            ),
+            kupo,
+          ),
+        );
+        expect(urls).toEqual(["http://kupo.invalid/checkpoints"]);
+      }),
+  );
 });
 
 /** An emulator whose address reads fail with `failures` in turn before they answer. */
@@ -276,6 +317,91 @@ describe("Provider reads through Blaze", () => {
         retryable: false,
       });
     }),
+  );
+
+  it.live(
+    "WebSocket closed and not-open failures are classified as retryable Transport errors",
+    () =>
+      Effect.gen(function* () {
+        for (const msg of [
+          "WebSocket connection closed",
+          "WebSocket connection not open",
+        ]) {
+          const provider = new FailingReads([
+            new Error(msg),
+            new Error(msg),
+            new Error(msg),
+          ]);
+          const error = yield* Effect.flip(readAddress(provider));
+          expect(provider.calls).toBe(3);
+          expect(error).toMatchObject({
+            _tag: "ProviderError",
+            retryable: true,
+            reason: "Transport",
+          });
+        }
+      }),
+  );
+
+  it.live(
+    "Kupmios secret endpoint URLs are scrubbed from ProviderError messages",
+    () =>
+      Effect.gen(function* () {
+        const secretKupo = "https://dmtr_kupo_secret_key.preview.kupo.invalid";
+        const secretOgmios =
+          "wss://dmtr_ogmios_secret_key.preview.ogmios.invalid";
+        const ogmios = {
+          url: secretOgmios,
+          queryLedgerStateProtocolParameters: async () => {
+            throw Object.assign(
+              new Error(
+                `Kupo request ${secretKupo}/matches/x failed with status 401`,
+              ),
+              { status: 401 },
+            );
+          },
+        } as unknown as Unwrapped.Ogmios;
+        const error = yield* Effect.flip(
+          Effect.provide(
+            Effect.flatMap(Provider, (p) => p.parameters),
+            Provider.over(new Kupmios(secretKupo, ogmios)),
+          ),
+        );
+        const rendered = renderError(error);
+        expect(rendered).not.toContain("dmtr_kupo_secret_key");
+        expect(rendered).toContain("<redacted>");
+      }),
+  );
+
+  it.live(
+    "collateralAmong refuses a collateral UTxO below the required minimum",
+    () =>
+      Effect.gen(function* () {
+        const hash = Result.getOrThrow(parseTxHash("aa".repeat(32)));
+        const index = Result.getOrThrow(parseTxIndex("0"));
+        const address = yield* Effect.promise(() =>
+          new Emulator([]).addressOf("alice"),
+        );
+        const small = new TransactionUnspentOutput(
+          new TransactionInput(TransactionId(hash), 0n),
+          new TransactionOutput(address, new Value(1_000_000n)),
+        );
+        const config = {
+          collateral_utxo_hash: hash,
+          collateral_utxo_index: index,
+        } as NetworkConfig;
+        const result = collateralAmong("deploy", config, 150, {
+          address,
+          utxos: [small],
+        });
+        expect(result).toMatchObject(
+          Result.fail({
+            _tag: "PreconditionFailed",
+            command: "deploy",
+            refusal: { _tag: "CollateralTooSmall", lovelace: 1_000_000n },
+          }),
+        );
+      }),
   );
 });
 

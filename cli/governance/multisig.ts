@@ -32,7 +32,7 @@ import {
   planningContext,
   scriptUtxos,
 } from "../chain";
-import { type Environment, environmentOf, newSigners } from "../config";
+import { environmentOf, type FeeTxInput, newSigners } from "../config";
 import {
   type ContractInstances,
   ContractResolver,
@@ -46,7 +46,7 @@ import {
   inlineDatum,
 } from "../datum";
 import { DatumParseError, type InputParseError } from "../errors";
-import { type Signers, type TxHash, type TxIndex, txFilePath } from "../input";
+import { type Signers, txFilePath } from "../input";
 import { Output } from "../output";
 import {
   compileReported,
@@ -210,7 +210,7 @@ const nativeMultisig = (
     ),
   );
 
-/** One token named `assetName` under each group's native multisig, which `required` of its signers must sign. */
+/** One token named `assetName` under each group's native multisig, which `required` of its signers must sign; identical `(policy, assetName)` entries are deduplicated. */
 export const mintWitnesses = (
   witnesses: readonly {
     readonly required: number;
@@ -218,12 +218,22 @@ export const mintWitnesses = (
     readonly assetName: string;
   }[],
   networkId: NetworkId,
-): TxPlan["mints"] =>
-  witnesses.map(({ required, signers, assetName }) => ({
-    policy: nativeMultisig(required, signers, networkId),
-    assets: new Map([[AssetName(assetName), 1n]]),
-    redeemer: Option.none(),
-  }));
+): TxPlan["mints"] => {
+  const seen = new Set<string>();
+  return witnesses.flatMap(({ required, signers, assetName }) => {
+    const policy = nativeMultisig(required, signers, networkId);
+    const key = `${policy.hash()}:${assetName}`;
+    if (seen.has(key)) return [];
+    seen.add(key);
+    return [
+      {
+        policy,
+        assets: new Map([[AssetName(assetName), 1n]]),
+        redeemer: Option.none(),
+      },
+    ];
+  });
+};
 
 // the governance authority of an upgrade
 
@@ -287,7 +297,7 @@ export const governanceAuthorityPlan = (
   };
 };
 
-/** The authority from its UTxOs: both signer sets and the threshold read, the witness requirements logged, its gov-auth reward account checked. */
+/** The authority from its UTxOs: both signer sets and the threshold read, and the witness requirements logged. */
 export const resolveAuthority = (
   utxos: {
     readonly techAuthForeverUtxo: TransactionUnspentOutput;
@@ -477,15 +487,7 @@ const FAMILIES = {
 /** Replace the council's or the tech authority's signers with COUNCIL_SIGNERS or TECH_AUTH_SIGNERS, witnessed by both authorities; built (never submitted), signed with both authorities' keys unless --no-sign, and written to a file. */
 export const multisigChangeProgram = (
   family: MultisigFamily,
-  input: {
-    readonly network: Environment;
-    readonly outputDir: string;
-    readonly outputFile: string;
-    readonly txHash: TxHash;
-    readonly txIndex: TxIndex;
-    readonly feePadding: bigint;
-    readonly sign: boolean;
-  },
+  input: FeeTxInput & { readonly sign: boolean },
 ) =>
   Effect.gen(function* () {
     const config = FAMILIES[family];

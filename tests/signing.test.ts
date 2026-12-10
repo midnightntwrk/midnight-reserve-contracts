@@ -1,5 +1,11 @@
 /** Signing: witnesses verify against the transaction id, the transaction file round-trips in the reference's format, witness files are checked before submit, and sign-and-submit and combine-signatures submit to the emulator. */
-import { mkdtempSync, readdirSync, readFileSync, writeFileSync } from "fs";
+import {
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 import {
@@ -35,8 +41,16 @@ import {
 } from "@blaze-cardano/core";
 import { Emulator, EmulatorProvider } from "@blaze-cardano/emulator";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { describe, expect, it } from "@effect/vitest";
-import { ConfigProvider, Effect, Layer, Logger, Option, Result } from "effect";
+import { afterAll, describe, expect, it } from "@effect/vitest";
+import {
+  ConfigProvider,
+  Effect,
+  Layer,
+  Logger,
+  Option,
+  Redacted,
+  Result,
+} from "effect";
 import { Provider } from "../cli/chain";
 import { ProviderError, renderError } from "../cli/errors";
 import { Keys } from "../cli/keys";
@@ -58,6 +72,8 @@ import { keyToAddress } from "../cli/wallet";
 import { captureOutput } from "./helpers/output";
 
 const tmp = mkdtempSync(join(tmpdir(), "signing-"));
+
+afterAll(() => rmSync(tmp, { recursive: true, force: true }));
 
 const GOLDEN = "tests/golden/simple-tx/preview-simple-tx.json";
 const goldenText = readFileSync(GOLDEN, "utf-8");
@@ -82,8 +98,8 @@ const walletKey = (() => {
   };
 })();
 
-const TECH_AUTH = ["11".repeat(32), "22".repeat(32)];
-const COUNCIL = ["33".repeat(32), "11".repeat(32), walletKey.key];
+const TECH_AUTH = ["11".repeat(32), "22".repeat(32)] as const;
+const COUNCIL = ["33".repeat(32), "11".repeat(32), walletKey.key] as const;
 
 /** Keys and an Output over `env`, on the local filesystem. */
 const keysLayer = (env: Record<string, string>) => {
@@ -140,6 +156,7 @@ describe("signAndWrite", () => {
           txHash: golden.txHash,
           signed: true,
         });
+        if (file === undefined) expect.fail("missing signed file");
         const signed = Transaction.fromCbor(TxCBOR(HexBlob(file.cborHex)));
         // The id is the hash of the body, which signing leaves as it was.
         expect(signed.body().toCbor()).toBe(goldenTx.body().toCbor());
@@ -308,9 +325,12 @@ const witnessFile = (name: string, content: string) => {
 };
 
 describe("readWitnessFile", () => {
-  const signature = Effect.map(
-    signTransaction(GOLDEN_ID, [Ed25519PrivateNormalKeyHex(TECH_AUTH[0])]),
-    ([s]) => s,
+  const signature = Effect.flatMap(
+    signTransaction(GOLDEN_ID, [
+      Redacted.make(Ed25519PrivateNormalKeyHex(TECH_AUTH[0])),
+    ]),
+    ([s]) =>
+      s === undefined ? Effect.die("missing signature") : Effect.succeed(s),
   );
 
   it.live.each<[string, (vkey: string, sig: string) => string]>([
@@ -390,8 +410,9 @@ describe("readWitnessFile", () => {
   it.live("refuses a signature by another key, or of another transaction", () =>
     Effect.gen(function* () {
       const [other] = yield* signTransaction(GOLDEN_ID, [
-        Ed25519PrivateNormalKeyHex(TECH_AUTH[1]),
+        Redacted.make(Ed25519PrivateNormalKeyHex(TECH_AUTH[1])),
       ]);
+      if (other === undefined) expect.fail("missing other signature");
       const issue = yield* refusal((_, sig) =>
         envelope(`825820${other[0]}5840${sig}`),
       );
@@ -631,8 +652,11 @@ describe("submission on the emulator", () => {
         const { tx, layer, output, onChain } = yield* setup(true);
         const txFile = join(tmp, "combine", "tx.json");
         const [walletSignature] = yield* signTransaction(tx.getId(), [
-          walletKey.key,
+          Redacted.make(walletKey.key),
         ]);
+        if (walletSignature === undefined) {
+          expect.fail("missing wallet signature");
+        }
         const witness = witnessFile(
           "wallet.witness",
           witnessSet([walletSignature]),
@@ -659,7 +683,10 @@ describe("submission on the emulator", () => {
       Effect.gen(function* () {
         const { tx, layer, output, onChain } = yield* setup(true);
         const txFile = join(tmp, "combine-refused", "tx.json");
-        const [stale] = yield* signTransaction(GOLDEN_ID, [walletKey.key]);
+        const [stale] = yield* signTransaction(GOLDEN_ID, [
+          Redacted.make(walletKey.key),
+        ]);
+        if (stale === undefined) expect.fail("missing stale signature");
         const witness = witnessFile("stale.witness", witnessSet([stale]));
         const error = yield* Effect.flip(
           Effect.provide(
@@ -750,7 +777,8 @@ describe("the chain check after compile", () => {
       new ProviderError({
         op: "evaluateTransaction",
         cause: new Error("WebSocket connection closed"),
-        retryable: false,
+        retryable: true,
+        reason: "Transport",
       }),
     ],
   ] as const)("%s skips the check with a warning", ([, error]) =>
@@ -812,10 +840,53 @@ describe("the chain check's extra inputs", () => {
     expect(extras.map((utxo) => utxo.input().toCore())).toEqual([
       earlierInput.toCore(),
     ]);
-    expect(extras[0].output().toCbor()).toBe(
-      goldenTx.body().outputs()[1].toCbor(),
+    expect(extras[0]?.output().toCbor()).toBe(
+      goldenTx.body().outputs()[1]?.toCbor(),
     );
     // A standalone transaction has no earlier ones: its inputs all come from the chain.
     expect(unsubmittedInputs(tx, [])).toEqual([]);
   });
+
+  it.live(
+    "combine-signatures refuses a transaction file whose txHash does not match its CBOR",
+    () =>
+      Effect.gen(function* () {
+        const { layer } = keysLayer({});
+        const badPath = witnessFile(
+          "tampered-tx.json",
+          JSON.stringify({
+            type: "Tx ConwayEra",
+            description: "Tampered",
+            cborHex: golden.cborHex,
+            txHash: "00".repeat(32),
+            signed: false,
+          }),
+        );
+        const error = yield* Effect.flip(
+          Effect.provide(
+            combineSignaturesProgram({
+              signingKey: "SIGNING_PRIVATE_KEY",
+              signDeployer: false,
+              tx: badPath,
+              witnessFiles: [witnessFile("unused-tamper.witness", "")],
+            }),
+            Layer.merge(
+              layer,
+              Layer.succeed(Provider)({
+                parameters: Effect.die("not read"),
+                unspentOutputs: () => Effect.die("not read"),
+                evaluate: Option.none(),
+                submit: () => Effect.die("not read"),
+                isConfirmed: () => Effect.die("not read"),
+              }),
+            ),
+          ),
+        );
+        expect(error).toMatchObject({
+          _tag: "InputParseError",
+          source: badPath,
+          issues: [expect.stringContaining("Transaction hash mismatch")],
+        });
+      }),
+  );
 });

@@ -233,6 +233,16 @@ describe("ContractResolver.toRegister", () => {
       }
     }),
   );
+
+  it.live(
+    "falls back to the build when the environment has no deployed record file yet",
+    () =>
+      Effect.gen(function* () {
+        const resolver = yield* resolverOf("preview", empty);
+        const blueprint = yield* resolver.toRegister("cnightMintLogic");
+        expect(blueprint.source).toBe("build");
+      }),
+  );
 });
 
 describe("ContractResolver.deployRule", () => {

@@ -22,18 +22,18 @@ import { parse, serialize } from "@blaze-cardano/data";
 import { Effect, Option } from "effect";
 import * as Contracts from "../../contract_blueprint";
 import {
+  collateralAmong,
   deployerUtxo,
-  deployerUtxoAt,
   firstUtxoAt,
   planningContext,
-  Provider,
-  profileCollateral,
   scriptUtxos,
+  utxoAmong,
 } from "../chain";
 import {
   DeployerAddress,
   type Environment,
   environmentOf,
+  type FeeTxInput,
   type NetworkConfig,
   Profile,
 } from "../config";
@@ -247,7 +247,7 @@ export const mintStagingStateProgram = (input: {
     if (stagingForever === undefined) {
       return yield* new BlueprintError({
         environment: network,
-        source: "build",
+        source: blueprint.source,
         reason: `Staging forever contract not found for ${validator}. Ensure the blueprint includes staging forever validators.`,
       });
     }
@@ -255,15 +255,26 @@ export const mintStagingStateProgram = (input: {
     yield* output.log(`Staging forever hash: ${stagingForeverHash}`);
     yield* output.log(`CNIGHT test policy: ${config.cnight_policy}`);
 
-    const { collateralPercentage } = yield* (yield* Provider).parameters;
-    const oneShotUtxo = yield* deployerUtxoAt(oneShotHash, oneShotIndex);
+    const baseCtx = yield* planningContext({
+      command,
+      environment: network,
+      wallet: deployer,
+      contracts: yield* blueprint.contracts,
+      resolved: undefined,
+    });
+    const oneShotUtxo = yield* Effect.fromResult(
+      utxoAmong(baseCtx.wallet, oneShotHash, oneShotIndex),
+    );
     yield* output.log(
       `One-shot UTxO resolved: ${oneShotUtxo.output().amount().coin()} lovelace`,
     );
-    const collateral = yield* profileCollateral(
-      command,
-      config,
-      collateralPercentage,
+    const collateral = yield* Effect.fromResult(
+      collateralAmong(
+        command,
+        config,
+        baseCtx.parameters.collateralPercentage,
+        baseCtx.wallet,
+      ),
     );
     yield* output.log(
       `\nUsing collateral UTxO: ${config.collateral_utxo_hash}#${config.collateral_utxo_index} with ${collateral.lovelace} lovelace`,
@@ -272,11 +283,8 @@ export const mintStagingStateProgram = (input: {
       `Collateral validation passed: ${collateral.lovelace} lovelace >= ${collateral.required} lovelace required`,
     );
 
-    const ctx = yield* planningContext({
-      command,
-      environment: network,
-      wallet: deployer,
-      contracts: yield* blueprint.contracts,
+    const ctx: PlanningContext<StagingStateMint> = {
+      ...baseCtx,
       resolved: {
         oneShotUtxo,
         v2LogicScript,
@@ -286,11 +294,12 @@ export const mintStagingStateProgram = (input: {
         feePadding: input.feePadding,
         expectedWitnesses: witnessCount(signer, 0),
       },
-    });
+    };
+    const plan = planMintStagingState(ctx);
     yield* output.log(
-      `Min UTxO for output: ${stagingStateOutput(ctx).amount().coin()} lovelace`,
+      `Min UTxO for output: ${plan.outputs[0]?.amount().coin() ?? 0n} lovelace`,
     );
-    const tx = yield* compileReported(planMintStagingState(ctx), ctx);
+    const tx = yield* compileReported(plan, ctx);
     yield* signAndWrite(
       tx,
       txFilePath(input),
@@ -380,14 +389,7 @@ export const planFederatedOpsMigration = (
 };
 
 /** Rewrite the federated-ops forever datum from v1 to FederatedOpsV2 through the promoted v2 logic's Migrate branch; built (never submitted), unsigned, and written to a file. */
-export const migrateFederatedOpsProgram = (input: {
-  readonly network: Environment;
-  readonly outputDir: string;
-  readonly outputFile: string;
-  readonly txHash: TxHash;
-  readonly txIndex: TxIndex;
-  readonly feePadding: bigint;
-}) =>
+export const migrateFederatedOpsProgram = (input: FeeTxInput) =>
   Effect.gen(function* () {
     const command = "migrate-federated-ops";
     const { network, txHash, txIndex } = input;

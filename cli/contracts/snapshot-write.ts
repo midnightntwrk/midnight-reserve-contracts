@@ -130,7 +130,7 @@ export const prepareDeploySnapshot = (snapshot: DeploySnapshot) =>
       onNone: () => ({ promoted: recorded, staged: [] }),
       onSome: ({ promoted, staged }) => ({
         promoted: [...new Set([...promoted, ...recorded])],
-        staged,
+        staged: staged.filter((s) => !recorded.includes(s)),
       }),
     });
     const initial = namesOf(created).map((validator): ChangeRecord => ({
@@ -228,7 +228,23 @@ export const prepareValidatorMerge = (
     } satisfies RecordUpdate;
   });
 
-/** Write the updates in order; the first failure stops the rest. */
+/** Write `text` to `path` via a sibling temp file and atomic rename, cleaning up the temp file on failure. */
+const writeFileAtomically = (
+  fs: FileSystem.FileSystem,
+  path: string,
+  text: string,
+  failure: (cause: { readonly message: string }) => BlueprintError,
+) => {
+  const tmpPath = `${path}.${process.pid}.tmp`;
+  return Effect.mapError(
+    Effect.andThen(fs.writeFileString(tmpPath, text), fs.rename(tmpPath, path)),
+    failure,
+  ).pipe(
+    Effect.onError(() => Effect.ignore(fs.remove(tmpPath, { force: true }))),
+  );
+};
+
+/** Write the updates in order; the first failure stops the rest. Multi-file updates run uninterruptibly via atomic renames. */
 export const applyRecordUpdate = (
   env: string,
   updates: readonly RecordUpdate[],
@@ -244,13 +260,17 @@ export const applyRecordUpdate = (
     const outcomes: RecordOutcome[] = [];
     for (const update of updates) {
       if (update._tag !== "Track") {
-        yield* Effect.mapError(
-          fs.makeDirectory(update.dir, { recursive: true }),
-          failure,
+        yield* Effect.uninterruptible(
+          Effect.gen(function* () {
+            yield* Effect.mapError(
+              fs.makeDirectory(update.dir, { recursive: true }),
+              failure,
+            );
+            for (const [path, text] of update.files) {
+              yield* writeFileAtomically(fs, path, text, failure);
+            }
+          }),
         );
-        for (const [path, text] of update.files) {
-          yield* Effect.mapError(fs.writeFileString(path, text), failure);
-        }
         outcomes.push(
           update._tag === "Deploy"
             ? { _tag: "Saved", dir: update.dir }
@@ -277,9 +297,15 @@ export const applyRecordUpdate = (
                 : [...promoted, name],
               staged: staged.filter((s) => s !== name),
             };
-      if (as === "promoted" || !staged.includes(name)) {
+      const changed =
+        as === "promoted"
+          ? !promoted.includes(name) || staged.includes(name)
+          : !staged.includes(name);
+      if (changed) {
         const { versions: path } = yield* filesOf(env);
-        yield* Effect.mapError(fs.writeFileString(path, json(next)), failure);
+        yield* Effect.uninterruptible(
+          writeFileAtomically(fs, path, json(next), failure),
+        );
       }
       outcomes.push({ _tag: "Tracked", as, name });
     }

@@ -6,7 +6,7 @@
 import * as NodeRuntime from "@effect/platform-node/NodeRuntime";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { Cause, Console, Effect, Exit, Layer, Option } from "effect";
-import { Command } from "effect/cli";
+import { CliError as EffectCliError, Command } from "effect/cli";
 import { FetchHttpClient } from "effect/http";
 import packageJson from "../package.json" with { type: "json" };
 import { commands } from "./commands";
@@ -38,9 +38,13 @@ Command.run(root, { version: packageJson.version }).pipe(
   Effect.tapCause((cause) =>
     Effect.gen(function* () {
       const failure = Cause.findErrorOption(cause);
-      if (Option.isSome(failure) && isCliError(failure.value)) {
-        const output = yield* Output;
-        yield* output.error(renderError(failure.value));
+      if (Option.isSome(failure)) {
+        if (isCliError(failure.value)) {
+          const output = yield* Output;
+          yield* output.error(renderError(failure.value));
+        } else if (!EffectCliError.isCliError(failure.value)) {
+          yield* Console.error(Cause.pretty(cause));
+        }
       }
       if (Cause.hasDies(cause)) {
         yield* Console.error(

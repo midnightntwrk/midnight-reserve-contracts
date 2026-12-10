@@ -110,6 +110,10 @@ export interface TxPlan {
 /** Redeemer index references ("spend[0]", "withdraw[1]") to the class names of the contracts behind them. */
 export type ValidatorLabels = Record<string, string>;
 
+/** Code-point string comparison matching Blaze's deterministic sorting. */
+const compareCodePoints = (a: string, b: string) =>
+  a < b ? -1 : a > b ? 1 : 0;
+
 /** The labels of a transaction's redeemer references, its inputs resolved through `knownUtxos`; the indices follow Blaze's sorting. */
 export const validatorLabels = (
   tx: Transaction,
@@ -127,7 +131,8 @@ export const validatorLabels = (
   );
   // Blaze sorts inputs by transaction id then index, as text.
   const inputs = [...body.inputs().values()].sort((a, b) =>
-    (a.transactionId() + a.index().toString()).localeCompare(
+    compareCodePoints(
+      a.transactionId() + a.index().toString(),
       b.transactionId() + b.index().toString(),
     ),
   );
@@ -147,32 +152,46 @@ export const validatorLabels = (
     ...new Set(
       [...(body.mint()?.keys() ?? [])].map((id) => AssetId.getPolicyId(id)),
     ),
-  ].sort((a, b) => a.localeCompare(b));
+  ].sort(compareCodePoints);
   policies.forEach((policy, i) => {
     const name = nameOf.get(policy);
     if (name) labels[`mint[${i}]`] = name;
   });
   const withdrawals = [...(body.withdrawals()?.keys() ?? [])]
     .map((account) => RewardAccount.toHash(account))
-    .sort((a, b) => a.localeCompare(b));
+    .sort(compareCodePoints);
   withdrawals.forEach((hash, i) => {
     const name = nameOf.get(hash);
     if (name) labels[`withdraw[${i}]`] = name;
   });
+  [...(body.certs()?.values() ?? [])].forEach((cert, i) => {
+    const core = cert.toCore();
+    const cred = "stakeCredential" in core ? core.stakeCredential : undefined;
+    const name =
+      cred?.type === CredentialType.ScriptHash
+        ? nameOf.get(cred.hash)
+        : undefined;
+    if (name) labels[`cert[${i}]`] = name;
+  });
   return labels;
 };
 
-/** Name the validator after each redeemer reference, "spend[0]" as "spend[0] (ValidatorClassName)"; a "reward" reference is a withdrawal. */
+/** Name the validator after each redeemer reference, "spend[0]" as "spend[0] (ValidatorClassName)"; a "reward" reference is a withdrawal, "certificate" a cert. */
 export const labelValidators = (
   message: string,
   labels: ValidatorLabels,
 ): string =>
   message.replace(
-    /(spend|mint|withdraw|reward)\[(\d+)\]/gi,
+    /(spend|mint|withdraw|reward|certificate|cert)\[(\d+)\]/gi,
     (match, tag: string, index: string) => {
       const purpose = tag.toLowerCase();
-      const name =
-        labels[`${purpose === "reward" ? "withdraw" : purpose}[${index}]`];
+      const normalized =
+        purpose === "reward"
+          ? "withdraw"
+          : purpose === "certificate"
+            ? "cert"
+            : purpose;
+      const name = labels[`${normalized}[${index}]`];
       return name ? `${match} (${name})` : match;
     },
   );
@@ -385,19 +404,26 @@ export const compile = (
         new TxBuildError({ command: ctx.command, traces: [], cause }),
     });
 
-    // The draft before completion names the validators in a failure's traces.
+    // The draft before completion is a fallback if post-selection CBOR cannot be read.
     const draft = Option.liftThrowable(() =>
       Transaction.fromCbor(TxCBOR(builder.toCbor())),
     )();
     const tx = yield* Effect.tryPromise({
       try: () => builder.complete(),
       catch: (cause) => {
-        const labels = Option.match(draft, {
+        const current = Option.orElse(
+          Option.liftThrowable(() =>
+            Transaction.fromCbor(TxCBOR(builder.toCbor())),
+          )(),
+          () => draft,
+        );
+        const labels = Option.match(current, {
           onNone: (): ValidatorLabels => ({}),
           onSome: (tx) =>
             validatorLabels(
               tx,
               [
+                ...ctx.wallet.utxos,
                 ...plan.spends.map(({ utxo }) => utxo),
                 ...plan.references,
                 ...plan.collateral,

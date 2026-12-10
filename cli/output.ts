@@ -1,6 +1,7 @@
 /** Console output: the only place text reaches the user. */
 import { Console, Context, Effect, Layer } from "effect";
 
+/** Console output service: the sole path for CLI stdout and stderr messages. */
 export class Output extends Context.Service<
   Output,
   {
@@ -30,5 +31,8 @@ export class Output extends Context.Service<
 }
 
 /** Lovelace as ADA with six decimals. */
-export const formatLovelaceToAda = (lovelace: bigint): string =>
-  `${lovelace / 1_000_000n}.${(lovelace % 1_000_000n).toString().padStart(6, "0")}`;
+export const formatLovelaceToAda = (lovelace: bigint): string => {
+  const sign = lovelace < 0n ? "-" : "";
+  const abs = lovelace < 0n ? -lovelace : lovelace;
+  return `${sign}${abs / 1_000_000n}.${(abs % 1_000_000n).toString().padStart(6, "0")}`;
+};
