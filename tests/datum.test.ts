@@ -207,6 +207,11 @@ describe("FederatedOps", () => {
       v1(list(bytes(KEY_IDS.aura), bytes("01"), bytes("02"))),
       "expected a 2-element list",
     ],
+    [
+      "a candidate missing a required session key",
+      v1(key(KEY_IDS.aura, "01"), key(KEY_IDS.gran, "02")),
+      "missing required key 'beef'",
+    ],
   ])("refuses %s", (_name, datum, reason) => {
     expect(decodeFederatedOps(datum)).toMatchObject(
       Result.fail({
@@ -214,5 +219,28 @@ describe("FederatedOps", () => {
         reason: expect.stringContaining(reason),
       }),
     );
+  });
+
+  it("encodeMultisigState refuses invalid paymentHash, odd sr25519Key, and negative round", () => {
+    expect(
+      Result.isFailure(
+        encodeMultisigState([{ paymentHash: "aa", sr25519Key: "bb" }]),
+      ),
+    ).toBe(true);
+    expect(
+      Result.isFailure(
+        encodeMultisigState([
+          { paymentHash: "aa".repeat(28), sr25519Key: "abc" },
+        ]),
+      ),
+    ).toBe(true);
+    expect(
+      Result.isFailure(
+        encodeMultisigState(
+          [{ paymentHash: "aa".repeat(28), sr25519Key: "bb" }],
+          -1n,
+        ),
+      ),
+    ).toBe(true);
   });
 });

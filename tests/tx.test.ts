@@ -204,6 +204,7 @@ describe("compile on the emulator", () => {
       Effect.gen(function* () {
         const { bob, ctx } = yield* setup;
         const [reference] = ctx.wallet.utxos;
+        if (reference === undefined) expect.fail("wallet has no UTxOs");
         const error = yield* Effect.flip(
           compile(
             {
@@ -371,6 +372,8 @@ describe("compile leaves its plan and context as they were", () => {
             referenceOutput,
           ).toCbor(),
         );
+        const [collateralUtxo] = ctx.wallet.utxos;
+        if (collateralUtxo === undefined) expect.fail("wallet has no UTxOs");
         const plan: TxPlan = {
           spends: [
             { utxo: locked, redeemer: Option.some(PlutusData.newInteger(2n)) },
@@ -397,7 +400,7 @@ describe("compile leaves its plan and context as they were", () => {
             },
           ],
           registrations: [tcnight],
-          collateral: [ctx.wallet.utxos[0]],
+          collateral: [collateralUtxo],
           metadata: Option.some("replay"),
           feePadding: 1_000n,
           expectedWitnesses: 1,
@@ -408,7 +411,7 @@ describe("compile leaves its plan and context as they were", () => {
         const second = yield* compile(plan, ctx);
         expect(second.toCbor()).toBe(first.toCbor());
         expect(observe(plan, ctx)).toEqual(before);
-        expect(first.body().outputs()[0].amount().coin()).toBeGreaterThan(1n);
+        expect(first.body().outputs()[0]?.amount().coin()).toBeGreaterThan(1n);
         // Every branch of the plan reached the transaction.
         const body = first.body();
         expect(

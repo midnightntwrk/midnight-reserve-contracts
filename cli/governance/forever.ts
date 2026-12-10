@@ -26,8 +26,8 @@ import {
   scriptUtxos,
 } from "../chain";
 import {
-  type Environment,
   environmentOf,
+  type FeeTxInput,
   permissionedCandidates,
 } from "../config";
 import { type Blueprint, ContractResolver } from "../contracts/resolver";
@@ -47,8 +47,6 @@ import {
   type Hash32,
   type PermissionedCandidate,
   type Signers,
-  type TxHash,
-  type TxIndex,
   txFilePath,
 } from "../input";
 import { Output } from "../output";
@@ -180,12 +178,13 @@ export const planFederatedOpsChange = (
     }),
   );
 
-/** A datum older than the active v2 logic (round 2 or above) must be migrated first. */
+/** A v1 datum (round < 2) cannot be spent once v2 logic is active (either detected by logic hash or logicRound >= 2); must be migrated first. */
 export const requireMigratedDatum = (
   datumRound: number,
   logicRound: number,
+  isV2Logic: boolean = logicRound >= 2,
 ): Result.Result<void, PreconditionFailed> =>
-  logicRound >= 2 && datumRound < logicRound
+  isV2Logic && datumRound < 2
     ? Result.fail(
         new PreconditionFailed({
           command: "change-federated-ops",
@@ -195,13 +194,7 @@ export const requireMigratedDatum = (
     : Result.void;
 
 /** The flags of a governed forever update. */
-interface GovernedInput {
-  readonly network: Environment;
-  readonly outputDir: string;
-  readonly outputFile: string;
-  readonly txHash: TxHash;
-  readonly txIndex: TxIndex;
-  readonly feePadding: bigint;
+interface GovernedInput extends FeeTxInput {
   readonly sign: boolean;
 }
 
@@ -482,6 +475,7 @@ export const federatedOpsChangeProgram = (input: GovernedInput) =>
       requireMigratedDatum(
         yield* Effect.fromResult(datumLogicRound(datum)),
         found.logicRound,
+        found.logicScript.hash() !== instances.federatedOpsLogic.Script.hash(),
       ),
     );
     const currentData = yield* Effect.fromResult(decodeFederatedOps(datum));

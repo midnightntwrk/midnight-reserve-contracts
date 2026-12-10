@@ -36,6 +36,7 @@ export const UPGRADABLE_VALIDATORS = [
   "cnight-minting",
 ] as const;
 
+/** A validator with a two-stage upgrade triple, as `--validator` takes it. */
 export type UpgradableValidator = (typeof UPGRADABLE_VALIDATORS)[number];
 
 /** The components deploy --components and build --components take, one per deployment transaction, in build order. */
@@ -55,6 +56,7 @@ export const DEPLOY_COMPONENTS = [
   "cnight-minting",
 ] as const;
 
+/** A deployable component name accepted by `deploy --components` and `build --components`. */
 export type DeployComponent = (typeof DEPLOY_COMPONENTS)[number];
 
 const twoStageNames = (prefix: string) => [
@@ -145,7 +147,13 @@ const OPTIONAL = {
 /** Every contract instance of a blueprint. */
 export type ContractInstances = {
   readonly [K in keyof typeof REQUIRED]: ContractClass;
-} & { readonly [K in keyof typeof OPTIONAL]?: ContractClass };
+} & { readonly [K in keyof typeof OPTIONAL]?: ContractClass | undefined };
+
+/** The generated class name of each contract instance key. */
+const CLASS_NAME_OF: Record<keyof ContractInstances, string> = {
+  ...REQUIRED,
+  ...OPTIONAL,
+};
 
 /** The instance-name prefix of each validator's two-stage triple. */
 const TRIPLE_PREFIX = {
@@ -157,6 +165,24 @@ const TRIPLE_PREFIX = {
   "terms-and-conditions": "termsAndConditions",
   "cnight-minting": "cnightMint",
 } as const satisfies Record<UpgradableValidator, string>;
+
+/** A two-stage validator's three contract instances from an already-loaded blueprint. */
+export const twoStageFrom = (
+  instances: ContractInstances,
+  validator: UpgradableValidator,
+): Option.Option<{
+  readonly twoStage: ContractClass;
+  readonly forever: ContractClass;
+  readonly logic: ContractClass;
+}> => {
+  const prefix = TRIPLE_PREFIX[validator];
+  const twoStage = instances[`${prefix}TwoStage`];
+  const forever = instances[`${prefix}Forever`];
+  const logic = instances[`${prefix}Logic`];
+  return twoStage && forever && logic
+    ? Option.some({ twoStage, forever, logic })
+    : Option.none();
+};
 
 /** The contract classes of one source, loaded on each use. */
 export interface Blueprint {
@@ -246,7 +272,10 @@ const blueprintAt = (
   const contracts = Effect.map(module, (exports) =>
     Object.entries(exports).flatMap(([className, exported]) => {
       if (!isContractConstructor(exported)) return [];
-      const script = Option.liftThrowable(() => new exported().Script)();
+      const script = Option.filter(
+        Option.liftThrowable(() => new exported().Script)(),
+        (s): s is Script => s !== undefined,
+      );
       return Option.isSome(script)
         ? [{ className, script: script.value, hash: script.value.hash() }]
         : [];
@@ -256,17 +285,15 @@ const blueprintAt = (
     source,
     instances,
     twoStage: (validator) =>
-      Effect.flatMap(instances, (all) => {
-        const prefix = TRIPLE_PREFIX[validator];
-        const twoStage = all[`${prefix}TwoStage`];
-        const forever = all[`${prefix}Forever`];
-        const logic = all[`${prefix}Logic`];
-        return twoStage && forever && logic
-          ? Effect.succeed({ twoStage, forever, logic })
-          : Effect.fail(
-              failure("cNIGHT minting contracts not found in the blueprint"),
-            );
-      }),
+      Effect.flatMap(instances, (all) =>
+        Option.match(twoStageFrom(all, validator), {
+          onSome: Effect.succeed,
+          onNone: () =>
+            Effect.fail(
+              failure(`${validator} contracts not found in the blueprint`),
+            ),
+        }),
+      ),
     scriptByHash: (hash, reason) =>
       Effect.flatMap(contracts, (all) => {
         const found = all.find((c) => c.hash === hash);
@@ -413,11 +440,34 @@ export class ContractResolver extends Context.Service<
           builtNameOf: (hash) =>
             record(builtNameOf(environment, plutusPath, hash)),
           toRegister: (name) =>
-            hasRecord
-              ? Effect.map(deployed.instances, (instances) =>
-                  instances[name] === undefined ? build : deployed,
-                )
-              : Effect.succeed(build),
+            !hasRecord
+              ? Effect.succeed(build)
+              : Effect.gen(function* () {
+                  if (
+                    !(yield* Effect.orElseSucceed(
+                      fs.exists(deployedPath),
+                      () => false,
+                    ))
+                  ) {
+                    return build;
+                  }
+                  const exports = yield* Effect.tryPromise({
+                    try: (): Promise<Record<string, unknown>> =>
+                      import(pathToFileURL(deployedPath).href),
+                    catch: (cause) =>
+                      new BlueprintError({
+                        environment,
+                        source: "deployed",
+                        reason:
+                          cause instanceof Error
+                            ? cause.message
+                            : String(cause),
+                      }),
+                  });
+                  return isContractConstructor(exports[CLASS_NAME_OF[name]])
+                    ? deployed
+                    : build;
+                }),
           deployRule: (full) =>
             !hasRecord
               ? Option.none()
@@ -427,11 +477,18 @@ export class ContractResolver extends Context.Service<
                     : "extend",
                 ),
           record: record(readRecord(environment)),
-          isPromoted: (name) => record(isPromoted(environment, name)),
+          isPromoted: (name) =>
+            hasRecord
+              ? record(isPromoted(environment, name))
+              : Effect.succeed(false),
           promotedAmong: (hashes) =>
-            record(promotedAmong(environment, plutusPath, hashes)),
+            hasRecord
+              ? record(promotedAmong(environment, plutusPath, hashes))
+              : Effect.succeed([]),
           liveHashOf: (buildHash) =>
-            record(liveHashOf(environment, plutusPath, buildHash)),
+            hasRecord
+              ? record(liveHashOf(environment, plutusPath, buildHash))
+              : Effect.succeedNone,
         };
       }),
     );

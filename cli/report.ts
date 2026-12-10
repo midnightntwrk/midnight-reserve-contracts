@@ -55,7 +55,7 @@ const scriptAddress = (networkId: NetworkId, scriptHash: string) =>
   );
 
 /** A report that reads the chain runs only on a public network; local and the emulator are refused. */
-const requireOnChainNetwork = (environment: Environment) =>
+export const requireOnChainNetwork = (environment: Environment) =>
   environment === "local" || environment === "emulator"
     ? Effect.fail(
         new ConfigError({
@@ -84,11 +84,11 @@ export const formatTable = (
   rows: readonly (readonly string[])[],
 ): string[] => {
   const widths = headers.map((h, i) =>
-    Math.max(h.length, ...rows.map((r) => r[i].length)),
+    Math.max(h.length, ...rows.map((r) => r[i]?.length ?? 0)),
   );
   const separator = widths.map((w) => "-".repeat(w + 2)).join("+");
   const formatRow = (row: readonly string[]) =>
-    row.map((cell, i) => ` ${cell.padEnd(widths[i])} `).join("|");
+    row.map((cell, i) => ` ${cell.padEnd(widths[i] ?? 0)} `).join("|");
   return [
     separator,
     formatRow(headers),
@@ -349,28 +349,21 @@ const addressReport = (
   return lines.join("\n");
 };
 
-/** List the contracts of the record (or the build with --use-build); with --save, read their unspent outputs and write info.json and the markdown report. */
-export const infoProgram = (input: {
+/** The contracts info shows from the record (or the build with --use-build), without touching any chain provider. */
+const loadInfoContracts = (input: {
   readonly network: Environment;
   readonly useBuild: boolean;
-  readonly format: Format;
   readonly component: (typeof INFO_COMPONENT_CHOICES)[number];
-  readonly save: boolean;
-  readonly releaseDir: string;
 }) =>
   Effect.gen(function* () {
-    const { network, format, component, save, releaseDir } = input;
-    const output = yield* Output;
-    if (format !== "json" && !save) {
-      yield* output.log(`\nContract Information for ${network} network\n`);
-    }
+    const { network, component } = input;
     const { networkId } = environmentOf(network);
     const resolver = yield* ContractResolver;
     // --use-build shows the build, which is where a command that creates contracts takes them from.
     const instances = yield* resolver.contracts(
       input.useBuild ? "creates" : "actsOn",
     ).instances;
-    const contracts = CONTRACTS.flatMap(([name, kind, key]) => {
+    return CONTRACTS.flatMap(([name, kind, key]) => {
       const contract = instances[key];
       if (contract === undefined || (component !== "all" && kind !== component))
         return [];
@@ -385,39 +378,25 @@ export const infoProgram = (input: {
         },
       ];
     });
+  });
+
+/** Display the contracts of the record (or the build with --use-build), offline: requires no Provider. */
+export const infoDisplayProgram = (input: {
+  readonly network: Environment;
+  readonly useBuild: boolean;
+  readonly format: Format;
+  readonly component: (typeof INFO_COMPONENT_CHOICES)[number];
+}) =>
+  Effect.gen(function* () {
+    const { network, format } = input;
+    const output = yield* Output;
+    if (format !== "json") {
+      yield* output.log(`\nContract Information for ${network} network\n`);
+    }
+    const contracts = yield* loadInfoContracts(input);
     const shown = contracts.map(
       ({ twoStage: _, ...contract }): ContractInfo => contract,
     );
-
-    if (save) {
-      yield* requireOnChainNetwork(network);
-      yield* output.log(
-        `Fetching on-chain data for ${contracts.length} contracts on ${network}...`,
-      );
-      const enriched = yield* Effect.forEach(contracts, ({ twoStage, ...c }) =>
-        Effect.tap(enrichContract(c, twoStage), (info) =>
-          output.log(
-            `  ${info.name}... ${info.totalAda} ADA, ${info.utxos.length} UTxO(s)`,
-          ),
-        ),
-      );
-      const outputDir = resolve(releaseDir, network);
-      const jsonPath = resolve(outputDir, "info.json");
-      yield* writeReport(jsonPath, JSON.stringify(enriched, null, 2));
-      yield* output.log(`\nJSON saved to ${jsonPath}`);
-      const mdPath = resolve(outputDir, "address-report.md");
-      yield* writeReport(
-        mdPath,
-        addressReport(
-          network,
-          enriched,
-          new Date(yield* Clock.currentTimeMillis).toISOString(),
-        ),
-      );
-      yield* output.log(`Markdown report saved to ${mdPath}`);
-      return enriched;
-    }
-
     if (format === "json") {
       yield* output.log(JSON.stringify(shown, null, 2));
       return shown;
@@ -438,6 +417,55 @@ export const infoProgram = (input: {
     yield* output.log("\nNote: Use --format json for full addresses");
     return shown;
   });
+
+/** Read the contracts' unspent outputs on chain and write info.json and the markdown report under releaseDir. */
+export const infoSaveProgram = (input: {
+  readonly network: Environment;
+  readonly useBuild: boolean;
+  readonly component: (typeof INFO_COMPONENT_CHOICES)[number];
+  readonly releaseDir: string;
+}) =>
+  Effect.gen(function* () {
+    const { network, releaseDir } = input;
+    yield* requireOnChainNetwork(network);
+    const output = yield* Output;
+    const contracts = yield* loadInfoContracts(input);
+    yield* output.log(
+      `Fetching on-chain data for ${contracts.length} contracts on ${network}...`,
+    );
+    const enriched = yield* Effect.forEach(contracts, ({ twoStage, ...c }) =>
+      Effect.tap(enrichContract(c, twoStage), (info) =>
+        output.log(
+          `  ${info.name}... ${info.totalAda} ADA, ${info.utxos.length} UTxO(s)`,
+        ),
+      ),
+    );
+    const outputDir = resolve(releaseDir, network);
+    const jsonPath = resolve(outputDir, "info.json");
+    yield* writeReport(jsonPath, JSON.stringify(enriched, null, 2));
+    yield* output.log(`\nJSON saved to ${jsonPath}`);
+    const mdPath = resolve(outputDir, "address-report.md");
+    yield* writeReport(
+      mdPath,
+      addressReport(
+        network,
+        enriched,
+        new Date(yield* Clock.currentTimeMillis).toISOString(),
+      ),
+    );
+    yield* output.log(`Markdown report saved to ${mdPath}`);
+    return enriched;
+  });
+
+/** List the contracts of the record (or the build with --use-build); with --save, read their unspent outputs and write info.json and the markdown report. */
+export const infoProgram = (input: {
+  readonly network: Environment;
+  readonly useBuild: boolean;
+  readonly format: Format;
+  readonly component: (typeof INFO_COMPONENT_CHOICES)[number];
+  readonly save: boolean;
+  readonly releaseDir: string;
+}) => (input.save ? infoSaveProgram(input) : infoDisplayProgram(input));
 
 // verify
 
@@ -547,11 +575,14 @@ const holding = (
   assetName: string,
 ): readonly TransactionUnspentOutput[] => {
   const asset = AssetId(scriptHash + assetName);
-  return outputs.filter(
-    (utxo) =>
-      utxo.output().address().getProps().paymentPart?.hash === scriptHash &&
-      utxo.output().amount().multiasset()?.get(asset) === 1n,
-  );
+  return outputs.filter((utxo) => {
+    const payment = utxo.output().address().getProps().paymentPart;
+    return (
+      payment?.type === CredentialType.ScriptHash &&
+      payment.hash === scriptHash &&
+      utxo.output().amount().multiasset()?.get(asset) === 1n
+    );
+  });
 };
 
 /** Check 1: each track's forever compiled code contains its two-stage hash. */
@@ -628,7 +659,8 @@ const upgradeStateCheck = (
     twoStage.value.hash,
     stage === "main" ? MAIN_TOKEN_HEX : STAGING_TOKEN_HEX,
   );
-  if (held.length !== 1) {
+  const [single] = held;
+  if (single === undefined || held.length !== 1) {
     return Effect.succeed({
       name,
       passed: false,
@@ -636,7 +668,7 @@ const upgradeStateCheck = (
     });
   }
   return Effect.map(
-    Effect.result(rawUpgradeStateAt(held[0])),
+    Effect.result(rawUpgradeStateAt(single)),
     Result.match({
       onFailure: (error) => ({
         name,
@@ -671,7 +703,7 @@ const upgradeStateCheck = (
           name,
           passed: logicOk && authOk && mitigations.every((m) => m.passed),
           details: [
-            `UTxO ${refOf(held[0])}`,
+            `UTxO ${refOf(single)}`,
             Option.match(logic, {
               onNone: () =>
                 `logic ${logicHash} is no ${track}_logic or ${track}_logic_v<N> in the record`,
@@ -738,6 +770,7 @@ export const verifyChecks = (
 export const verifyProgram = (input: { readonly network: Environment }) =>
   Effect.gen(function* () {
     const { network } = input;
+    yield* requireOnChainNetwork(network);
     const output = yield* Output;
     const provider = yield* Provider;
     const record = yield* (yield* ContractResolver).record;
@@ -813,8 +846,8 @@ export const dustUtxos = (
   policyId: string,
 ): TransactionUnspentOutput[] =>
   utxos.filter((utxo) =>
-    [...(utxo.output().amount().multiasset()?.keys() ?? [])].some((assetId) =>
-      assetId.startsWith(policyId),
+    [...(utxo.output().amount().multiasset()?.keys() ?? [])].some(
+      (assetId) => AssetId.getPolicyId(assetId) === policyId,
     ),
   );
 

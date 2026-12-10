@@ -57,7 +57,11 @@ import {
 /** The chain providers, as `--provider` takes them. */
 export const PROVIDERS = ["emulator", "kupmios"] as const;
 
+/** The chain provider union, as `--provider` takes it. */
 export type ProviderType = (typeof PROVIDERS)[number];
+
+/** Drop trailing slashes so `${kupoUrl}/checkpoints` and Blaze's `${kupoUrl}/matches/...` never double-slash. */
+const trimTrailingSlashes = (url: string) => url.replace(/\/+$/, "");
 
 /** The provider endpoints, read from the environment when asked; secret, because a hosted endpoint may carry its API key in the URL. */
 const ProviderConfig = {
@@ -70,7 +74,7 @@ const ProviderConfig = {
 /** How long one provider call may take. */
 const PROVIDER_TIMEOUT = Duration.seconds(30);
 
-/** How long one address read may take, all its pages included (Blaze reads them one at a time). */
+/** How long one address read may take, including Blaze's follow-up datum and script lookups per UTxO. */
 const ADDRESS_READ_TIMEOUT = Duration.minutes(5);
 
 /** A call is tried this many times in all; a read's delay doubles from READ_RETRY_DELAY. */
@@ -141,17 +145,62 @@ const fieldOf = (value: unknown, field: string, kind: "number" | "string") =>
     ? (value as Record<string, unknown>)[field]
     : undefined;
 
+/** Extract a readable message from an Error, a ws ErrorEvent, or another thrown value. */
+const errorMessageOf = (cause: unknown): string => {
+  if (cause instanceof Error) return cause.message;
+  const direct = fieldOf(cause, "message", "string");
+  if (typeof direct === "string" && direct.length > 0) return direct;
+  if (
+    typeof cause === "object" &&
+    cause !== null &&
+    "error" in cause &&
+    cause.error instanceof Error
+  ) {
+    return cause.error.message;
+  }
+  return String(cause);
+};
+
+/** Scrub secret endpoint URLs out of an error cause so hosted API keys never reach stderr or logs. */
+const sanitizeCause = (cause: unknown, secrets: readonly string[]): unknown => {
+  const redact = (text: string) =>
+    secrets.reduce(
+      (acc, secret) =>
+        secret.length > 0 ? acc.replaceAll(secret, "<redacted>") : acc,
+      text,
+    );
+  const message = errorMessageOf(cause);
+  const redacted = redact(message);
+  if (cause instanceof Error) {
+    return redacted === cause.message
+      ? cause
+      : Object.assign(new Error(redacted), cause);
+  }
+  return new Error(redacted);
+};
+
+/** Whether a thrown message indicates a closed or disconnected Ogmios WebSocket. */
+const isSocketDisconnect = (message: string): boolean =>
+  message.includes("WebSocket connection closed") ||
+  message.includes("WebSocket connection not open");
+
 /**
  * A Blaze provider failure as a ProviderError. An HTTP status (Blaze sets
  * `status` on the error) is retryable on 429 and 5xx; a transport failure
- * (a `code` on the error or its cause) is retryable; anything else is not.
+ * (a `code` on the error or its cause, or a closed Ogmios WebSocket) is
+ * retryable; anything else is not. Secret URLs are redacted from the cause.
  */
-const blazeFailure = (op: string, cause: unknown): ProviderError => {
+const blazeFailure = (
+  op: string,
+  cause: unknown,
+  secrets: readonly string[] = [],
+): ProviderError => {
   const status = fieldOf(cause, "status", "number") as number | undefined;
+  const safeCause = sanitizeCause(cause, secrets);
   if (status !== undefined) {
     return new ProviderError({
       op,
-      cause,
+      cause: safeCause,
       retryable: retryableStatus(status),
       status,
       reason: "StatusCode",
@@ -165,17 +214,41 @@ const blazeFailure = (op: string, cause: unknown): ProviderError => {
         : undefined,
       "code",
       "string",
-    ) !== undefined;
+    ) !== undefined ||
+    isSocketDisconnect(errorMessageOf(cause));
   return new ProviderError({
     op,
-    cause,
+    cause: safeCause,
     retryable: transport,
     ...(transport ? { reason: "Transport" as const } : {}),
   });
 };
 
+/** The secret substrings of a hosted endpoint URL (the URL itself and its host, since Demeter encodes API keys in the subdomain). */
+const secretTokensOf = (url: string): readonly string[] => {
+  const trimmed = trimTrailingSlashes(url);
+  const parsed = Option.liftThrowable(() => new URL(trimmed))();
+  return [
+    url,
+    trimmed,
+    ...(Option.isSome(parsed)
+      ? [parsed.value.host, parsed.value.hostname]
+      : []),
+  ].filter((token) => token.length > 0);
+};
+
+/** The endpoint URLs a Kupmios holds, scrubbed from any error it throws. */
+const secretsOf = (provider: BlazeProvider): readonly string[] =>
+  provider instanceof Kupmios
+    ? [
+        ...secretTokensOf(provider.kupoUrl),
+        ...secretTokensOf(provider.ogmios.url),
+      ]
+    : [];
+
 /** The service over a connected Blaze provider; one connection for the run: the emulator keeps its ledger, Kupmios keeps one Ogmios socket. */
 const make = (provider: BlazeProvider) => {
+  const secrets = secretsOf(provider);
   /** One call on the provider under `timeout`, retried by `retry`. */
   const call = <A>(
     op: string,
@@ -188,12 +261,20 @@ const make = (provider: BlazeProvider) => {
     retry(
       Effect.tryPromise({
         try: () => run(provider),
-        catch: (cause) => blazeFailure(op, cause),
+        catch: (cause) => blazeFailure(op, cause, secrets),
       }).pipe(timeoutAfter(op, timeout)),
     );
 
   return {
-    parameters: call("getParameters", (p) => p.getParameters()),
+    parameters: call(
+      "getParameters",
+      (p) => p.getParameters(),
+      PROVIDER_TIMEOUT,
+      retryRead(
+        "getParameters",
+        (error) => error.retryable && error.reason !== "Timeout",
+      ),
+    ),
     unspentOutputs: (address: Address) =>
       call(
         "getUnspentOutputs",
@@ -278,10 +359,11 @@ const KUPO_POINTS = 10;
  */
 const verifyChain = (environment: Environment, kupmios: Kupmios) =>
   Effect.gen(function* () {
+    const secrets = secretsOf(kupmios);
     const ogmios = <A>(op: string, run: () => Promise<A>) =>
       Effect.tryPromise({
         try: run,
-        catch: (cause) => blazeFailure(op, cause),
+        catch: (cause) => blazeFailure(op, cause, secrets),
       }).pipe(timeoutAfter(op, PROVIDER_TIMEOUT));
 
     const genesis = yield* ogmios("queryNetwork/genesisConfiguration", () =>
@@ -318,7 +400,11 @@ const verifyChain = (environment: Environment, kupmios: Kupmios) =>
     const op = "GET /checkpoints";
     const client = yield* HttpClient.HttpClient;
     const response = yield* client
-      .execute(HttpClientRequest.get(`${kupmios.kupoUrl}/checkpoints`))
+      .execute(
+        HttpClientRequest.get(
+          `${trimTrailingSlashes(kupmios.kupoUrl)}/checkpoints`,
+        ),
+      )
       .pipe(
         Effect.mapError(
           (error) =>
@@ -434,17 +520,19 @@ export class Provider extends Context.Service<
           return make(new EmulatorProvider(new Emulator([])));
         }
         const { kupoUrl, ogmiosUrl } = yield* ProviderConfig.kupmios;
+        const rawOgmiosUrl = Redacted.value(ogmiosUrl);
+        const normalizedKupoUrl = trimTrailingSlashes(Redacted.value(kupoUrl));
         const ogmios = yield* Effect.acquireRelease(
           Effect.tryPromise({
-            try: () => Unwrapped.Ogmios.new(Redacted.value(ogmiosUrl)),
+            try: () => Unwrapped.Ogmios.new(rawOgmiosUrl),
             // A failed connect is final: the run keeps one connection, so a retry would see the same failure.
             catch: (cause) =>
               new ProviderError({
                 op: "Ogmios.new",
-                cause,
+                cause: sanitizeCause(cause, secretTokensOf(rawOgmiosUrl)),
                 retryable: false,
               }),
-          }),
+          }).pipe(timeoutAfter("Ogmios.new", PROVIDER_TIMEOUT)),
           // kill() closes the socket and resolves on its close event. An Ogmios that never answers the close frame leaves ws's 30 s close timer running, which keeps the process alive, so after 5 s the socket is terminated.
           (client) =>
             Effect.tryPromise(() => client.kill()).pipe(
@@ -455,7 +543,7 @@ export class Provider extends Context.Service<
               }),
             ),
         );
-        const kupmios = new Kupmios(Redacted.value(kupoUrl), ogmios);
+        const kupmios = new Kupmios(normalizedKupoUrl, ogmios);
         yield* verifyChain(environment, kupmios);
         return make(kupmios);
       }),

@@ -29,6 +29,7 @@ import {
   Effect,
   FileSystem,
   Option,
+  Redacted,
   Result,
   Schedule,
   Schema,
@@ -123,6 +124,21 @@ export const transactionFileOf = (
   signed,
 });
 
+/** Write formatted JSON to `path`, creating its parent directory. */
+const writeJsonFile = (
+  path: string,
+  value: unknown,
+): Effect.Effect<void, FileWriteError, FileSystem.FileSystem> =>
+  Effect.flatMap(FileSystem.FileSystem, (fs) =>
+    Effect.mapError(
+      Effect.andThen(
+        fs.makeDirectory(dirname(path), { recursive: true }),
+        fs.writeFileString(path, JSON.stringify(value, null, 2)),
+      ),
+      (cause) => new FileWriteError({ path, reason: cause.message }),
+    ),
+  );
+
 /** Write a deployment file, `{network, timestamp, transactions}`, creating its directory. */
 export const writeDeploymentFile = (
   path: string,
@@ -132,15 +148,7 @@ export const writeDeploymentFile = (
     readonly transactions: readonly TransactionFile[];
   },
 ): Effect.Effect<void, FileWriteError, FileSystem.FileSystem> =>
-  Effect.flatMap(FileSystem.FileSystem, (fs) =>
-    Effect.mapError(
-      Effect.andThen(
-        fs.makeDirectory(dirname(path), { recursive: true }),
-        fs.writeFileString(path, JSON.stringify(file, null, 2)),
-      ),
-      (cause) => new FileWriteError({ path, reason: cause.message }),
-    ),
-  );
+  writeJsonFile(path, file);
 
 /** Write one transaction file, creating its directory. */
 export const writeTransactionFile = (
@@ -149,16 +157,7 @@ export const writeTransactionFile = (
   signed: boolean,
   description: string,
 ): Effect.Effect<void, FileWriteError, FileSystem.FileSystem> =>
-  Effect.flatMap(FileSystem.FileSystem, (fs) => {
-    const file = transactionFileOf(tx, signed, description);
-    return Effect.mapError(
-      Effect.andThen(
-        fs.makeDirectory(dirname(path), { recursive: true }),
-        fs.writeFileString(path, JSON.stringify(file, null, 2)),
-      ),
-      (cause) => new FileWriteError({ path, reason: cause.message }),
-    );
-  });
+  writeJsonFile(path, transactionFileOf(tx, signed, description));
 
 /** Write one transaction file, creating its directory, and print its path. */
 export const writeTransaction = (
@@ -188,10 +187,11 @@ export const signTransaction = (
 ): Effect.Effect<KeySignature[]> =>
   Effect.map(sodium, () =>
     keys.map((key): KeySignature => {
+      const raw = Redacted.value(key);
       const privateKey =
-        key.length === 128
-          ? Ed25519PrivateKey.fromExtendedHex(Ed25519PrivateExtendedKeyHex(key))
-          : Ed25519PrivateKey.fromNormalHex(Ed25519PrivateNormalKeyHex(key));
+        raw.length === 128
+          ? Ed25519PrivateKey.fromExtendedHex(Ed25519PrivateExtendedKeyHex(raw))
+          : Ed25519PrivateKey.fromNormalHex(Ed25519PrivateNormalKeyHex(raw));
       return [
         privateKey.toPublic().hex(),
         privateKey.sign(HexBlob(txId)).hex(),
@@ -262,7 +262,7 @@ export type Signer =
 /** A transaction written without witnesses. */
 export const UNSIGNED: Signer = { _tag: "Unsigned" };
 
-/** The signer for `--sign`: every key of the groups of `signing`, read at once, so a missing key fails before any chain read. */
+/** The signer for `sign` (false with `--no-sign`): every key of the groups of `signing`, read at once, so a missing key fails before any chain read. */
 export const signerFor = (
   sign: boolean,
   signing: keyof typeof SIGNING_GROUPS,
@@ -350,10 +350,7 @@ export const chainCheck = (
       return yield* output.success("Chain evaluation passed");
     }
     const error = evaluated.failure;
-    if (
-      error.retryable ||
-      String(error.cause).includes("WebSocket connection closed")
-    ) {
+    if (error.retryable) {
       return yield* Effect.logWarning(
         `The chain service did not answer (${renderError(error)}); chain check skipped`,
       );
@@ -376,21 +373,31 @@ export const unsubmittedInputs = (
     earlier.map((t) => [String(t.getId()), t.body().outputs()]),
   );
   const body = tx.body();
+  const seen = new Set<string>();
   return [
     ...body.inputs().values(),
     ...(body.referenceInputs()?.values() ?? []),
     ...(body.collateral()?.values() ?? []),
   ].flatMap((input) => {
+    const key = `${input.transactionId()}#${input.index()}`;
+    if (seen.has(key)) return [];
     const output = outputs.get(String(input.transactionId()))?.[
       Number(input.index())
     ];
-    return output === undefined
-      ? []
-      : [new TransactionUnspentOutput(input, output)];
+    if (output === undefined) return [];
+    seen.add(key);
+    return [new TransactionUnspentOutput(input, output)];
   });
 };
 
-/** Compile a plan in its context, reported as the reference CLI reports it: a local check when the plan spends, references or offers UTxOs, then the chain check when the transaction runs a script, and the transaction id. `earlier` are the command's transactions built before this one and not yet submitted (the deploy fold). The file write that follows (signAndWrite, writeTransaction) ends the same output. */
+/** Whether a plan runs any Plutus script locally (a script spend, mint, withdrawal, or stake registration). */
+const runsScripts = (plan: TxPlan): boolean =>
+  plan.spends.some((s) => Option.isSome(s.redeemer)) ||
+  plan.mints.some((m) => Option.isSome(m.redeemer)) ||
+  plan.withdrawals.length > 0 ||
+  plan.registrations.length > 0;
+
+/** Compile a plan in its context, reported as the reference CLI reports it: a local check when the plan runs scripts, then the chain check when the transaction carries redeemers, and the transaction id. `earlier` are the command's transactions built before this one and not yet submitted (the deploy fold). The file write that follows (signAndWrite, writeTransaction) ends the same output. */
 export const compileReported = <Resolved>(
   plan: TxPlan,
   ctx: PlanningContext<Resolved>,
@@ -399,12 +406,11 @@ export const compileReported = <Resolved>(
   Effect.gen(function* () {
     const output = yield* Output;
     yield* output.log("\nBuilding transaction...");
-    const checked =
-      plan.spends.length + plan.references.length + plan.collateral.length > 0;
+    const checked = runsScripts(plan);
     if (checked) yield* output.log("  Testing transaction locally (UPLC)...");
     const tx = yield* compile(plan, ctx);
     if (checked) yield* output.success("Local UPLC test passed");
-    if (tx.witnessSet().redeemers() !== undefined) {
+    if ((tx.witnessSet().redeemers()?.values().length ?? 0) > 0) {
       yield* chainCheck(ctx.command, tx, unsubmittedInputs(tx, earlier));
     }
     yield* output.success(`Transaction built: ${tx.getId()}`);
@@ -595,14 +601,26 @@ const deployerKey = (
       })
     : Effect.succeedNone;
 
-/** Decode transaction CBOR; a malformed one gives its reason. */
+/** Decode transaction CBOR and cross-check its id against the file's recorded txHash. */
 const decodeTransaction = (
   cborHex: string,
+  expectedTxHash: string,
 ): Effect.Effect<Transaction, string> =>
-  Effect.try({
-    try: () => Transaction.fromCbor(TxCBOR(HexBlob(cborHex))),
-    catch: (cause) => (cause instanceof Error ? cause.message : String(cause)),
-  });
+  Effect.flatMap(
+    Effect.try({
+      try: () => Transaction.fromCbor(TxCBOR(HexBlob(cborHex))),
+      catch: (cause) =>
+        cause instanceof Error ? cause.message : String(cause),
+    }),
+    (tx) => {
+      const actual = String(tx.getId());
+      return actual === expectedTxHash.toLowerCase()
+        ? Effect.succeed(tx)
+        : Effect.fail(
+            `Transaction hash mismatch: file records ${expectedTxHash}, CBOR hashes to ${actual}`,
+          );
+    },
+  );
 
 /** Sign each transaction of a file with the deployer key (unless --no-sign-deployer), submit them all, then await each confirmation. A failed transaction does not stop the others; the command fails when any failed. */
 export const signAndSubmitProgram = (
@@ -622,10 +640,10 @@ export const signAndSubmitProgram = (
     );
     const submitted: { name: string; txId: TransactionId }[] = [];
     const submitFailures: Failure[] = [];
-    for (const { cborHex, description: name } of transactions) {
+    for (const { cborHex, txHash, description: name } of transactions) {
       const result = yield* Effect.result(
         Effect.gen(function* () {
-          const tx = yield* decodeTransaction(cborHex);
+          const tx = yield* decodeTransaction(cborHex, txHash);
           // As in signAndWrite, the deployer's new signature replaces one the file already has for its key.
           const signed = Option.isSome(key)
             ? withWitnesses(
@@ -705,7 +723,7 @@ export const readWitnessFile = (
     const invalid = (issues: readonly string[]) =>
       new InputParseError({ source: path, issues });
     const content = yield* Effect.mapError(fs.readFileString(path), (cause) =>
-      invalid([`Witness file not found (${cause.message})`]),
+      invalid([`Could not read witness file (${cause.message})`]),
     );
     const envelope = Option.filter(
       Option.liftThrowable((text: string): unknown => JSON.parse(text))(
@@ -780,7 +798,8 @@ export const combineSignaturesProgram = (
       );
     }
     const transactions = yield* readTransactionFile(input.tx);
-    if (transactions.length !== 1) {
+    const [entry] = transactions;
+    if (entry === undefined || transactions.length !== 1) {
       return yield* new InputParseError({
         source: input.tx,
         issues: [
@@ -788,9 +807,9 @@ export const combineSignaturesProgram = (
         ],
       });
     }
-    const [{ cborHex, description }] = transactions;
+    const { cborHex, txHash, description } = entry;
     const tx = yield* Effect.mapError(
-      decodeTransaction(cborHex),
+      decodeTransaction(cborHex, txHash),
       (reason) => new InputParseError({ source: input.tx, issues: [reason] }),
     );
     const txId = tx.getId();

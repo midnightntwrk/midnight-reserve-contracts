@@ -1,8 +1,11 @@
 import { describe, expect, it } from "@effect/vitest";
-import { Result, Schema } from "effect";
+import { Effect, Result, Schema } from "effect";
 import {
   decodeJson,
+  parseCandidates,
+  parseKeyAddress,
   parseNonNegativeInteger,
+  parseSigners,
   parseTxHash,
   parseTxIndex,
 } from "../cli/input";
@@ -55,4 +58,53 @@ describe("decodeJson", () => {
     );
     expect(Result.isFailure(decode("{"))).toBe(true);
   });
+});
+
+describe("boundary hex & structure validation", () => {
+  it("parseSigners refuses odd-length sr25519 keys", () => {
+    const hash = "aa".repeat(28);
+    expect(parseSigners("COUNCIL_SIGNERS", `${hash}:abc`)).toMatchObject(
+      Result.fail({ _tag: "InputParseError", source: "COUNCIL_SIGNERS" }),
+    );
+  });
+
+  it("parseCandidates refuses unknown fields, empty values, odd hex, and stray characters", () => {
+    const valid =
+      "sidechain_pub_key:AA, aura_pub_key:BB, grandpa_pub_key:CC, beefy_pub_key:DD";
+    expect(parseCandidates(`[ { ${valid} } ]`)).toEqual(
+      Result.succeed([
+        {
+          sidechain_pub_key: "aa",
+          aura_pub_key: "bb",
+          grandpa_pub_key: "cc",
+          beefy_pub_key: "dd",
+        },
+      ]),
+    );
+    for (const bad of [
+      `[ { ${valid}, babe_pubkey: 01 } ]`,
+      `[ { ${valid}, babe_pub_key: } ]`,
+      `[ { ${valid}, babe_pub_key: 012 } ]`,
+      `[ { ${valid} } } { ]`,
+      `[ { ${valid} } garbage ]`,
+    ]) {
+      expect(Result.isFailure(parseCandidates(bad))).toBe(true);
+    }
+  });
+
+  it.live("parseKeyAddress refuses script and reward addresses", () =>
+    Effect.gen(function* () {
+      // Mainnet script address (gov auth) and stake address
+      const script =
+        "addr1wyqdjt64c47km90cvvsz3p08vvzwdmuhqanjf9qn2cdj38qx3fetj";
+      const reward =
+        "stake1u9ylzcr9slj7l989v9n26j402l5f58565r4s99p8v879h8q83z0a2";
+      expect(yield* Effect.flip(parseKeyAddress(script))).toContain(
+        "script address",
+      );
+      expect(yield* Effect.flip(parseKeyAddress(reward))).toContain(
+        "not a bech32 address",
+      );
+    }),
+  );
 });

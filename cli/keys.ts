@@ -11,10 +11,10 @@ import { Array as Arr, Context, Effect, Layer, Redacted, Result } from "effect";
 import { envError, requiredSecret } from "./config";
 import type { ConfigError } from "./errors";
 
-/** An Ed25519 private key: 64 hex characters, or 128 for a BIP32-Ed25519 extended key (kL ‖ kR) a wallet derives from its recovery phrase. */
-export type PrivateKey =
-  | Ed25519PrivateNormalKeyHex
-  | Ed25519PrivateExtendedKeyHex;
+/** An Ed25519 private key: 64 hex characters, or 128 for a BIP32-Ed25519 extended key (kL ‖ kR) a wallet derives from its recovery phrase, kept Redacted until signing. */
+export type PrivateKey = Redacted.Redacted<
+  Ed25519PrivateNormalKeyHex | Ed25519PrivateExtendedKeyHex
+>;
 
 const HEX = /^[0-9a-fA-F]+$/;
 
@@ -23,9 +23,9 @@ const parsePrivateKey = (text: string): Result.Result<PrivateKey, string> =>
   !HEX.test(text)
     ? Result.fail("a private key must be hex")
     : text.length === 64
-      ? Result.succeed(Ed25519PrivateNormalKeyHex(text))
+      ? Result.succeed(Redacted.make(Ed25519PrivateNormalKeyHex(text)))
       : text.length === 128
-        ? Result.succeed(Ed25519PrivateExtendedKeyHex(text))
+        ? Result.succeed(Redacted.make(Ed25519PrivateExtendedKeyHex(text)))
         : Result.fail(
             `a private key must be 64 or 128 hex characters, not ${text.length}`,
           );

@@ -27,6 +27,7 @@ export type Hash32 = string & Brand.Brand<"Hash32">;
 export type ScriptHash = string & Brand.Brand<"ScriptHash">;
 
 const HEX = /^[a-fA-F0-9]+$/;
+const EVEN_HEX = /^(?:[a-fA-F0-9]{2})+$/;
 
 /** Hex of the given length, lower-cased: the chain and the blueprint compare hashes in lower case. */
 const hexOfLength =
@@ -174,8 +175,10 @@ export const parseSigners = (
                 ? fail(
                     `payment hash must be 56 hex characters (28 bytes), got '${paymentHash}'`,
                   )
-                : !HEX.test(sr25519Key)
-                  ? fail(`sr25519 key must be valid hex, got '${sr25519Key}'`)
+                : !EVEN_HEX.test(sr25519Key)
+                  ? fail(
+                      `sr25519 key must be valid even-length hex, got '${sr25519Key}'`,
+                    )
                   : Result.succeed({
                       paymentHash: paymentHash.toLowerCase(),
                       sr25519Key: sr25519Key.toLowerCase(),
@@ -205,11 +208,16 @@ const CANDIDATE_FIELDS = [
   "beefy_pub_key",
 ] as const;
 
+const ALLOWED_CANDIDATE_FIELDS: ReadonlySet<string> = new Set([
+  ...CANDIDATE_FIELDS,
+  "babe_pub_key",
+]);
+
 /**
  * The candidates in PERMISSIONED_CANDIDATES:
  * `[ { sidechain_pub_key: ..., aura_pub_key: ..., grandpa_pub_key: ..., beefy_pub_key: ... }, ... ]`,
  * entries separated by commas or new lines, babe_pub_key optional. An entry
- * without ':' is refused.
+ * without ':', an unknown field, or an empty value is refused.
  */
 export const parseCandidates = (
   input: string,
@@ -231,12 +239,19 @@ export const parseCandidates = (
   let depth = 0;
   let current = "";
   for (const char of content) {
-    if (char === "{" && ++depth === 1) {
-      current = "";
-    } else if (char === "}" && --depth === 0) {
-      blocks.push(current.trim());
+    if (char === "{") {
+      if (++depth === 1) {
+        current = "";
+      } else {
+        return fail("nested braces are not allowed");
+      }
+    } else if (char === "}") {
+      if (--depth < 0) return fail("unexpected closing brace '}'");
+      if (depth === 0) blocks.push(current.trim());
     } else if (depth > 0) {
       current += char;
+    } else if (!/[\s,]/.test(char)) {
+      return fail(`unexpected character '${char}' outside candidate block`);
     }
   }
   if (depth !== 0) return fail(`unbalanced braces (depth=${depth})`);
@@ -259,7 +274,20 @@ export const parseCandidates = (
         }
         const key = line.slice(0, colon).trim();
         const value = line.slice(colon + 1).trim();
-        if (key && value) fields[key] = value;
+        if (key === "") {
+          return fail(
+            `candidate at index ${index} has an empty field name in: ${line.trim()}`,
+          );
+        }
+        if (!ALLOWED_CANDIDATE_FIELDS.has(key)) {
+          return fail(`candidate at index ${index} has unknown field: ${key}`);
+        }
+        if (value === "") {
+          return fail(
+            `candidate at index ${index} has an empty value for ${key}`,
+          );
+        }
+        fields[key] = value.toLowerCase();
       }
       for (const field of [...CANDIDATE_FIELDS, "babe_pub_key"]) {
         const value = fields[field];
@@ -273,15 +301,32 @@ export const parseCandidates = (
             `candidate at index ${index} has invalid hex value for ${field}: ${value}`,
           );
         }
+        if (value !== undefined && !EVEN_HEX.test(value)) {
+          return fail(
+            `candidate at index ${index} has odd-length hex value for ${field}: ${value}`,
+          );
+        }
+      }
+      const sidechain_pub_key = fields.sidechain_pub_key;
+      const aura_pub_key = fields.aura_pub_key;
+      const grandpa_pub_key = fields.grandpa_pub_key;
+      const beefy_pub_key = fields.beefy_pub_key;
+      if (
+        sidechain_pub_key === undefined ||
+        aura_pub_key === undefined ||
+        grandpa_pub_key === undefined ||
+        beefy_pub_key === undefined
+      ) {
+        return fail(`candidate at index ${index} is missing a required field`);
       }
       const candidate: PermissionedCandidate = {
-        sidechain_pub_key: fields.sidechain_pub_key,
-        aura_pub_key: fields.aura_pub_key,
-        grandpa_pub_key: fields.grandpa_pub_key,
-        beefy_pub_key: fields.beefy_pub_key,
+        sidechain_pub_key,
+        aura_pub_key,
+        grandpa_pub_key,
+        beefy_pub_key,
       };
       return Result.succeed(
-        fields.babe_pub_key
+        fields.babe_pub_key !== undefined
           ? { ...candidate, babe_pub_key: fields.babe_pub_key }
           : candidate,
       );

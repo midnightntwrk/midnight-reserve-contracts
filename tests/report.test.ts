@@ -37,11 +37,16 @@ import {
   checkPresence,
   checkUpgradeStates,
   CNIGHT_MINT_TRACK,
+  dustParticipantsProgram,
   dustUtxos,
+  infoDisplayProgram,
   THRESHOLDS,
   tracksOf,
   verifyChecks,
+  verifyProgram,
 } from "../cli/report";
+import { Provider } from "../cli/chain";
+import { captureOutput } from "./helpers/output";
 
 const { validators } = JSON.parse(
   readFileSync(resolve(PROJECT_ROOT, "plutus-default.json"), "utf-8"),
@@ -459,4 +464,67 @@ describe("dustUtxos", () => {
     const other = nftUtxo("e0".repeat(28), "");
     expect(dustUtxos([holder, named, other], policy)).toEqual([holder, named]);
   });
+});
+
+describe("report command programs", () => {
+  const resolverLayer = (environment: "mainnet" | "local" | "emulator") =>
+    Layer.provide(
+      ContractResolver.layer(environment),
+      Layer.merge(NodeServices.layer, DeployedScripts.layer),
+    );
+
+  it.live("infoDisplayProgram runs offline without Provider", () =>
+    Effect.gen(function* () {
+      const output = captureOutput();
+      const shown = yield* Effect.provide(
+        infoDisplayProgram({
+          network: "mainnet",
+          useBuild: false,
+          format: "json",
+          component: "gov",
+        }),
+        Layer.mergeAll(resolverLayer("mainnet"), output.layer),
+      );
+      expect(shown).toHaveLength(1);
+      expect(shown[0]?.name).toBe("Gov Auth");
+      expect(JSON.parse(output.lines.join("\n"))).toEqual(shown);
+    }),
+  );
+
+  it.live.each(["local", "emulator"] as const)(
+    "verifyProgram and dustParticipantsProgram refuse %s before touching Provider or the record",
+    (environment) =>
+      Effect.gen(function* () {
+        const unusedProvider = Layer.succeed(Provider)({
+          parameters: Effect.die("Provider must not be called"),
+          unspentOutputs: () => Effect.die("Provider must not be called"),
+          evaluate: Option.none(),
+          submit: () => Effect.die("Provider must not be called"),
+          isConfirmed: () => Effect.die("Provider must not be called"),
+        });
+        const layer = Layer.mergeAll(
+          resolverLayer(environment),
+          unusedProvider,
+          captureOutput().layer,
+          NodeServices.layer,
+        );
+        const verifyError = yield* Effect.flip(
+          Effect.provide(verifyProgram({ network: environment }), layer),
+        );
+        expect(verifyError).toMatchObject({
+          _tag: "ConfigError",
+          key: "--network",
+        });
+        const dustError = yield* Effect.flip(
+          Effect.provide(
+            dustParticipantsProgram({ network: environment, format: "table" }),
+            layer,
+          ),
+        );
+        expect(dustError).toMatchObject({
+          _tag: "ConfigError",
+          key: "--network",
+        });
+      }),
+  );
 });

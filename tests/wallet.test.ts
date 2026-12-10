@@ -5,7 +5,7 @@
  * written by the reference); L3, each command builds its transaction over
  * the emulator, and sign-and-submit gets it accepted by the ledger.
  */
-import { mkdtempSync, readFileSync } from "fs";
+import { mkdtempSync, readFileSync, rmSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 import {
@@ -17,7 +17,7 @@ import {
 import { serialize } from "@blaze-cardano/data";
 import { Emulator, EmulatorProvider } from "@blaze-cardano/emulator";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { describe, expect, it } from "@effect/vitest";
+import { afterAll, describe, expect, it } from "@effect/vitest";
 import { ConfigProvider, Effect, Layer, Option, Result } from "effect";
 import * as Contracts from "../contract_blueprint";
 import { Provider } from "../cli/chain";
@@ -49,6 +49,8 @@ import {
 } from "./helpers/wallet-scenario";
 
 const tmp = mkdtempSync(join(tmpdir(), "wallet-"));
+
+afterAll(() => rmSync(tmp, { recursive: true, force: true }));
 
 /** The emulator's contracts (the default build) and cNIGHT asset, and the scenario over them. */
 const setup = Effect.gen(function* () {

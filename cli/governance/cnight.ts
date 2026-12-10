@@ -11,10 +11,10 @@ import {
 } from "@blaze-cardano/core";
 import { Effect, Option } from "effect";
 import { deployerUtxo, planningContext, scriptUtxos } from "../chain";
-import { type Environment, environmentOf } from "../config";
+import { environmentOf, type FeeTxInput } from "../config";
 import { ContractResolver } from "../contracts/resolver";
 import { BlueprintError } from "../errors";
-import { type TxHash, type TxIndex, txFilePath } from "../input";
+import { txFilePath } from "../input";
 import { Output } from "../output";
 import {
   compileReported,
@@ -35,20 +35,10 @@ import {
   upgradeStateAt,
 } from "./two-stage";
 
-/** A transaction command that pays its fee from a deployer UTxO. */
-interface FeeInput {
-  readonly network: Environment;
-  readonly outputDir: string;
-  readonly outputFile: string;
-  readonly txHash: TxHash;
-  readonly txIndex: TxIndex;
-  readonly feePadding: bigint;
-}
-
 // register-cnight-mint-logic
 
 /** Register the cNIGHT mint logic's stake credential; the logic comes from the record when it holds it, else from the build; built (never submitted), unsigned, and written to a file. A credential already registered is refused by the ledger. */
-export const registerCnightMintLogicProgram = (input: FeeInput) =>
+export const registerCnightMintLogicProgram = (input: FeeTxInput) =>
   Effect.gen(function* () {
     const command = "register-cnight-mint-logic";
     const { network, txHash, txIndex } = input;
@@ -143,8 +133,8 @@ export const planRunCnightMint = (
   };
 };
 
-/** Run the cNIGHT mint forever and the logic its two-stage main state names, their reward accounts checked; built (never submitted), unsigned, and written to a file. */
-export const runCnightMintProgram = (input: FeeInput) =>
+/** Run the cNIGHT mint forever and the logic its two-stage main state names; built (never submitted), unsigned, and written to a file. */
+export const runCnightMintProgram = (input: FeeTxInput) =>
   Effect.gen(function* () {
     const command = "run-cnight-mint-mainnet";
     const { network, txHash, txIndex } = input;

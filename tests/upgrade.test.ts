@@ -17,6 +17,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  rmSync,
   symlinkSync,
 } from "fs";
 import { tmpdir } from "os";
@@ -44,13 +45,14 @@ import {
 import { parse, serialize } from "@blaze-cardano/data";
 import { Emulator, EmulatorProvider } from "@blaze-cardano/emulator";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { describe, expect, it } from "@effect/vitest";
+import { afterAll, describe, expect, it } from "@effect/vitest";
 import {
   Array as Arr,
   ConfigProvider,
   Effect,
   Layer,
   Option,
+  Redacted,
   Result,
 } from "effect";
 import * as Contracts from "../contract_blueprint";
@@ -102,6 +104,13 @@ import {
 import { DEPLOYER_KEY, planJson } from "./helpers/wallet-scenario";
 
 const tmp = mkdtempSync(join(tmpdir(), "upgrade-"));
+const recordRoots: string[] = [];
+
+afterAll(() => {
+  for (const dir of [tmp, ...recordRoots]) {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
 
 const nonEmpty = (signers: readonly Signer[]) =>
   signers as Arr.NonEmptyReadonlyArray<Signer>;
@@ -617,10 +626,13 @@ describe("Mainnet snapshot upgrade transactions", () => {
         { ...upgrade, newHash },
       );
       const tx = yield* compile(plan(ctx), ctx);
-      const [signature] = yield* signTransaction(tx.getId(), [deployerKey]);
+      const [signature] = yield* signTransaction(tx.getId(), [
+        Redacted.make(deployerKey),
+      ]);
+      if (signature === undefined) expect.fail("missing deployer signature");
       const witnesses = tx.witnessSet();
       witnesses.setVkeys(
-        CborSet.fromCore([[...signature]], (core) =>
+        CborSet.fromCore([[signature[0], signature[1]]], (core) =>
           VkeyWitness.fromCore(core),
         ),
       );
@@ -839,6 +851,7 @@ describe("row 17: stage-upgrade on preprod acts on the record", () => {
   /** A record root holding a copy of preprod's record; its node_modules links the repository's, so the bindings resolve their packages. */
   const recordRoot = () => {
     const root = mkdtempSync(join(tmpdir(), "deployed-scripts-"));
+    recordRoots.push(root);
     symlinkSync(resolve("node_modules"), join(root, "node_modules"));
     mkdirSync(join(root, "preprod"));
     for (const file of [

@@ -8,13 +8,14 @@
  * forever holds the new datum. The validators refuse a witness over the
  * wrong signers.
  */
-import { mkdtempSync, readFileSync } from "fs";
+import { mkdtempSync, readFileSync, rmSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 import {
   addressFromValidator,
   Ed25519PublicKey,
   NetworkId,
+  PlutusData,
   SLOT_CONFIG_NETWORK,
   toHex,
   Transaction,
@@ -23,7 +24,7 @@ import {
 } from "@blaze-cardano/core";
 import { Emulator, EmulatorProvider } from "@blaze-cardano/emulator";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { describe, expect, it } from "@effect/vitest";
+import { afterAll, describe, expect, it } from "@effect/vitest";
 import {
   Array as Arr,
   ConfigProvider,
@@ -36,6 +37,7 @@ import { Provider } from "../cli/chain";
 import { DeployedScripts, DeployerAddress, Profile } from "../cli/config";
 import { ContractResolver } from "../cli/contracts/resolver";
 import {
+  datumRoundOf,
   decodeFederatedOps,
   decodeSigners,
   decodeTerms,
@@ -53,7 +55,9 @@ import {
   authorityThreshold,
   type MultisigFamily,
   multisigChangeProgram,
+  parseThreshold,
   planMultisigChange,
+  requiredSigners,
   signerRequirements,
   witnessRequirements,
 } from "../cli/governance/multisig";
@@ -61,7 +65,7 @@ import type { Signer, TxHash, TxIndex } from "../cli/input";
 import { Keys } from "../cli/keys";
 import type { DatumParseError, TxBuildError } from "../cli/errors";
 import { readTransactionFile, signAndSubmitProgram } from "../cli/signing";
-import { compile, type PlanningContext } from "../cli/tx";
+import { compile, logicRedeemer, type PlanningContext } from "../cli/tx";
 import {
   type GovernedScripts,
   governanceScenario,
@@ -70,6 +74,8 @@ import { captureOutput } from "./helpers/output";
 import { planJson } from "./helpers/wallet-scenario";
 
 const tmp = mkdtempSync(join(tmpdir(), "governance-"));
+
+afterAll(() => rmSync(tmp, { recursive: true, force: true }));
 
 const nonEmpty = (signers: readonly Signer[]) =>
   signers as Arr.NonEmptyReadonlyArray<Signer>;
@@ -282,6 +288,7 @@ describe("plans equal the reference's for the same inputs (L2)", () => {
     Effect.gen(function* () {
       const base = yield* setup;
       const [first] = base.scenario.council;
+      if (first === undefined) expect.fail("scenario has no council signers");
       const change = {
         ...multisigChange(base, "council"),
         newSigners: nonEmpty(Array.from({ length: 256 }, () => first)),
@@ -298,7 +305,7 @@ describe("plans equal the reference's for the same inputs (L2)", () => {
     }),
   );
 
-  it("a v1 datum under the active v2 logic is DatumNotMigrated; a migrated one passes", () => {
+  it("a v1 datum under the active v2 logic is DatumNotMigrated; a migrated one passes at round 2 and round 3+", () => {
     expect(requireMigratedDatum(1, 2)).toMatchObject(
       Result.fail({
         _tag: "PreconditionFailed",
@@ -307,6 +314,42 @@ describe("plans equal the reference's for the same inputs (L2)", () => {
       }),
     );
     expect(Result.isSuccess(requireMigratedDatum(2, 2))).toBe(true);
+    expect(Result.isSuccess(requireMigratedDatum(2, 3, true))).toBe(true);
+    expect(requireMigratedDatum(1, 1, true)).toMatchObject(
+      Result.fail({
+        _tag: "PreconditionFailed",
+        command: "change-federated-ops",
+        refusal: { _tag: "DatumNotMigrated", datumRound: 1, logicRound: 1 },
+      }),
+    );
+    expect(Result.isSuccess(requireMigratedDatum(1, 1, false))).toBe(true);
+  });
+
+  it("parseThreshold and requiredSigners enforce 0 <= numerator < denominator and ceil math", () => {
+    expect(parseThreshold("0/1")).toEqual(
+      Result.succeed({ numerator: 0n, denominator: 1n }),
+    );
+    expect(parseThreshold("2/3")).toEqual(
+      Result.succeed({ numerator: 2n, denominator: 3n }),
+    );
+    expect(Result.isFailure(parseThreshold("3/3"))).toBe(true);
+    expect(Result.isFailure(parseThreshold("2/0"))).toBe(true);
+    expect(Result.isFailure(parseThreshold("-1/3"))).toBe(true);
+    expect(requiredSigners(3, { numerator: 2n, denominator: 3n })).toBe(2);
+    expect(requiredSigners(4, { numerator: 2n, denominator: 3n })).toBe(3);
+    expect(requiredSigners(5, { numerator: 0n, denominator: 1n })).toBe(0);
+  });
+
+  it("logicRedeemer wraps in LogicRedeemer::Normal for v2 and datumRoundOf caps at 1", () => {
+    const inner = PlutusData.newInteger(0n);
+    expect(logicRedeemer(inner, 0).toCbor()).toBe(inner.toCbor());
+    expect(logicRedeemer(inner, 1).toCore()).toMatchObject({
+      constructor: 0n,
+      fields: { items: [inner.toCore()] },
+    });
+    expect(datumRoundOf(0)).toBe(0);
+    expect(datumRoundOf(1)).toBe(1);
+    expect(datumRoundOf(5)).toBe(1);
   });
 });
 
@@ -502,6 +545,7 @@ describe("each command's transaction is accepted by the emulator ledger (L3)", (
           readTransactionFile(join(tmp, "emulator", "signed-council-tx.json")),
           NodeServices.layer,
         );
+        if (file === undefined) expect.fail("missing signed transaction file");
         const signed = Transaction.fromCbor(TxCBOR(file.cborHex));
         expect(file.signed).toBe(true);
         expect(signed.getId()).toBe(tx.getId());

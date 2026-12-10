@@ -15,6 +15,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  rmSync,
   symlinkSync,
 } from "fs";
 import { tmpdir } from "os";
@@ -28,7 +29,7 @@ import {
 } from "@blaze-cardano/core";
 import { Emulator, EmulatorProvider } from "@blaze-cardano/emulator";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { describe, expect, it } from "@effect/vitest";
+import { afterAll, describe, expect, it } from "@effect/vitest";
 import { ConfigProvider, Effect, Layer, Option, Result } from "effect";
 import { Provider, utxoAmong } from "../cli/chain";
 import {
@@ -58,10 +59,18 @@ import { captureOutput } from "./helpers/output";
 import { planJson } from "./helpers/wallet-scenario";
 
 const tmp = mkdtempSync(join(tmpdir(), "deploy-"));
+const recordRoots: string[] = [];
+
+afterAll(() => {
+  for (const dir of [tmp, ...recordRoots]) {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
 
 /** A record root holding a copy of `environment`'s record; its node_modules links the repository's, so the bindings resolve their packages. */
 const recordRoot = (environment: Environment) => {
   const root = mkdtempSync(join(tmpdir(), "deployed-scripts-"));
+  recordRoots.push(root);
   symlinkSync(resolve("node_modules"), join(root, "node_modules"));
   mkdirSync(join(root, environment));
   for (const file of [
@@ -145,7 +154,7 @@ const stepPlan = (base: Base, step: Step) =>
         Result.getOrThrow(parseSigners(variable, base.scenario.env[variable]));
       const setupOf: StepSetup = {
         environment: "emulator",
-        blueprint,
+        source: blueprint.source,
         instances,
         techAuthSigners: signers("TECH_AUTH_SIGNERS"),
         councilSigners: signers("COUNCIL_SIGNERS"),
@@ -261,7 +270,7 @@ describe("every transaction of each file is accepted by the emulator ledger, in 
             .map((input) => String(input.transactionId()));
         for (const [i, { file }] of built.entries()) {
           if (i > 0) {
-            expect(inputsOf(file.cborHex)).toContain(built[i - 1].file.txHash);
+            expect(inputsOf(file.cborHex)).toContain(built[i - 1]?.file.txHash);
           }
         }
         // The Blaze emulator takes no transaction that spends from its mempool, so each is submitted once the previous one is on the ledger; a node takes the chain from the one file.
@@ -303,7 +312,7 @@ describe("every transaction of each file is accepted by the emulator ledger, in 
         join(outputDir, "emulator", "deployment-transactions.json"),
       );
       expect(base.output.lines).toContain(
-        `Confirmed: cnight-minting-deployment - ${built[0].file.txHash}`,
+        `Confirmed: cnight-minting-deployment - ${built[0]?.file.txHash}`,
       );
     }),
   );
