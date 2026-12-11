@@ -34,6 +34,7 @@ transactions `TECH_AUTH_PRIVATE_KEYS` and `COUNCIL_PRIVATE_KEYS`).
 ## Documentation
 
 - [`docs/architecture/cli.md`](docs/architecture/cli.md) - CLI architecture: flow, services, contract sources, record, layout
+- [`docs/architecture/cli-ux.md`](docs/architecture/cli-ux.md) - CLI UX reference: verbatim success and failure outputs across all subcommands
 - [`docs/architecture/contracts.md`](docs/architecture/contracts.md) - contracts architecture: component pattern, upgrade lifecycle, audit map, hash pinning, known issues
 - [`docs/architecture/testing.md`](docs/architecture/testing.md) - test layers, rules, what exists today
 - [`docs/governance/runbook.md`](docs/governance/runbook.md) - live deployment and operation with the CLI
