@@ -149,6 +149,9 @@ const ADDRESS_READ_TIMEOUT = Duration.minutes(5);
 export const ATTEMPTS = 3;
 const READ_RETRY_DELAY = Duration.millis(250);
 
+/** Maximum in-flight Kupo HTTP requests per operation so hosted providers (e.g. Demeter Free) are not burst-rate-limited with 429s. */
+const KUPO_CONCURRENCY = 4;
+
 /** An HTTP status worth a retry: rate limited or a server-side failure. */
 const retryableStatus = (status: number) => status === 429 || status >= 500;
 
@@ -215,7 +218,14 @@ const fieldOf = (value: unknown, field: string, kind: "number" | "string") =>
 
 /** Extract a readable message from an Error, a WebSocket ErrorEvent, or another thrown value. */
 const errorMessageOf = (cause: unknown): string => {
-  if (cause instanceof Error) return cause.message;
+  if (cause instanceof Error) {
+    if (cause.message.length > 0) return cause.message;
+    if ("cause" in cause && cause.cause !== undefined) {
+      const inner = errorMessageOf(cause.cause);
+      if (inner.length > 0) return inner;
+    }
+    return cause.name || "unknown error";
+  }
   const direct = fieldOf(cause, "message", "string");
   if (typeof direct === "string" && direct.length > 0) return direct;
   if (
@@ -224,9 +234,16 @@ const errorMessageOf = (cause: unknown): string => {
     "error" in cause &&
     cause.error instanceof Error
   ) {
-    return cause.error.message;
+    if (cause.error.message.length > 0) return cause.error.message;
+    if ("cause" in cause.error && cause.error.cause !== undefined) {
+      const inner = errorMessageOf(cause.error.cause);
+      if (inner.length > 0) return inner;
+    }
   }
-  return String(cause);
+  const text = String(cause);
+  return text === "[object ErrorEvent]" || text === ""
+    ? "WebSocket connection failed (network error or rejected HTTP upgrade — check OGMIOS_URL and OGMIOS_HEADERS)"
+    : text;
 };
 
 /** Scrub secret endpoint URLs and header values out of an error cause so hosted API keys never reach stderr or logs. */
@@ -549,6 +566,17 @@ const KupoScript = Schema.Struct({
 const KupoCheckpoints = Schema.Array(
   Schema.Struct({ slot_no: Schema.Number, header_hash: Schema.String }),
 );
+
+/** Kupo / MiniKupo health payload (GET /health), used when /checkpoints is not exposed (e.g. Demeter MiniKupo). */
+const KupoHealth = Schema.Struct({
+  most_recent_checkpoint: Schema.NullOr(Schema.Number),
+});
+
+/** Ogmios queryNetwork/tip result: either "origin" or a slot + block hash. */
+const OgmiosTip = Schema.Union([
+  Schema.Literal("origin"),
+  Schema.Struct({ slot: Schema.Number, id: Schema.String }),
+]);
 
 const OgmiosLovelace = Schema.Struct({
   ada: Schema.Struct({ lovelace: JsonQuantity }),
@@ -902,6 +930,10 @@ const makeKupmios = (
       secrets,
       "resolveDatum",
     ).pipe(
+      retryRead(
+        "resolveDatum",
+        (error) => error.retryable && error.reason !== "Timeout",
+      ),
       Effect.flatMap((text) => decodeKupoJson("resolveDatum", text, KupoDatum)),
       Effect.flatMap((result) => {
         const cbor = result.datum;
@@ -932,6 +964,10 @@ const makeKupmios = (
       secrets,
       "resolveScript",
     ).pipe(
+      retryRead(
+        "resolveScript",
+        (error) => error.retryable && error.reason !== "Timeout",
+      ),
       Effect.flatMap((text) =>
         decodeKupoJson("resolveScript", text, KupoScript),
       ),
@@ -951,37 +987,69 @@ const makeKupmios = (
         op,
       );
       const matches = yield* decodeKupoJson(op, text, KupoMatches);
-      return yield* Effect.forEach(
-        matches,
-        (utxo) =>
-          Effect.gen(function* () {
-            const output = yield* Effect.try({
-              try: () => {
-                const address = Address.fromBech32(utxo.address);
-                const assets = new Map<AssetId, bigint>();
-                for (const [unit, qty] of Object.entries(utxo.value.assets)) {
-                  assets.set(AssetId(unit), BigInt(qty));
-                }
-                return new TransactionOutput(
-                  address,
-                  new Value(BigInt(utxo.value.coins), assets),
-                );
-              },
-              catch: (cause) =>
-                decodeError(
-                  op,
-                  `invalid Kupo UTxO output: ${errorMessageOf(cause)}`,
-                ),
-            });
+      // Resolve each unique inline datum and reference script once per read under bounded concurrency.
+      const inlineDatumHashes = [
+        ...new Set(
+          matches.flatMap((utxo) =>
+            utxo.datum_hash != null && utxo.datum_type !== "hash"
+              ? [utxo.datum_hash]
+              : [],
+          ),
+        ),
+      ];
+      const scriptHashes = [
+        ...new Set(
+          matches.flatMap((utxo) =>
+            utxo.script_hash != null ? [utxo.script_hash] : [],
+          ),
+        ),
+      ];
+      const datums = new Map(
+        yield* Effect.forEach(
+          inlineDatumHashes,
+          (hash) =>
+            Effect.map(resolveDatum(hash), (datum) => [hash, datum] as const),
+          { concurrency: KUPO_CONCURRENCY },
+        ),
+      );
+      const scripts = new Map(
+        yield* Effect.forEach(
+          scriptHashes,
+          (hash) =>
+            Effect.map(
+              resolveScript(hash),
+              (script) => [hash, script] as const,
+            ),
+          { concurrency: KUPO_CONCURRENCY },
+        ),
+      );
+      return yield* Effect.forEach(matches, (utxo) =>
+        Effect.try({
+          try: () => {
+            const address = Address.fromBech32(utxo.address);
+            const assets = new Map<AssetId, bigint>();
+            for (const [unit, qty] of Object.entries(utxo.value.assets)) {
+              assets.set(AssetId(unit), BigInt(qty));
+            }
+            const output = new TransactionOutput(
+              address,
+              new Value(BigInt(utxo.value.coins), assets),
+            );
             if (utxo.datum_hash != null) {
-              const datum =
-                utxo.datum_type === "hash"
-                  ? Datum.newDataHash(DatumHash(utxo.datum_hash))
-                  : Datum.newInlineData(yield* resolveDatum(utxo.datum_hash));
-              output.setDatum(datum);
+              if (utxo.datum_type === "hash") {
+                output.setDatum(Datum.newDataHash(DatumHash(utxo.datum_hash)));
+              } else {
+                const resolved = datums.get(utxo.datum_hash);
+                if (resolved !== undefined) {
+                  output.setDatum(Datum.newInlineData(resolved));
+                }
+              }
             }
             if (utxo.script_hash != null) {
-              output.setScriptRef(yield* resolveScript(utxo.script_hash));
+              const resolved = scripts.get(utxo.script_hash);
+              if (resolved !== undefined) {
+                output.setScriptRef(resolved);
+              }
             }
             return new TransactionUnspentOutput(
               new TransactionInput(
@@ -990,13 +1058,20 @@ const makeKupmios = (
               ),
               output,
             );
-          }),
-        { concurrency: "unbounded" },
+          },
+          catch: (cause) =>
+            decodeError(
+              op,
+              `invalid Kupo UTxO output: ${errorMessageOf(cause)}`,
+            ),
+        }),
       );
     });
 
   return {
-    parameters: ogmiosRequest("queryLedgerState/protocolParameters", {}).pipe(
+    parameters: Effect.suspend(() =>
+      ogmiosRequest("queryLedgerState/protocolParameters", {}),
+    ).pipe(
       Effect.flatMap(decodeProtocolParameters),
       retryRead(
         "getParameters",
@@ -1033,7 +1108,7 @@ const makeKupmios = (
               ).pipe(
                 Effect.map((found) => ({ utxo, onLedger: found.length === 1 })),
               ),
-            { concurrency: "unbounded" },
+            { concurrency: KUPO_CONCURRENCY },
           );
           const additionalUtxo = serializeAdditionalUtxos(
             checks
@@ -1202,12 +1277,16 @@ const OgmiosShelleyGenesis = Schema.Struct({
 /** How many of Kupo's most recent checkpoints Ogmios is asked for: any one on its chain proves the two share it, while the newest may not have reached Ogmios's node yet. */
 const KUPO_POINTS = 10;
 
+/** Maximum slot drift tolerated between Kupo /health and Ogmios queryNetwork/tip when /checkpoints is not exposed (Cardano networks differ by 10M+ slots). */
+const MAX_TIP_SLOT_DRIFT = 10_000;
+
 /**
  * Refuse Kupmios endpoints on another chain than `environment`'s, before a
  * command reads, builds, signs or submits anything. Ogmios's Shelley genesis
  * must be the environment's chain (CHAINS); then one of Kupo's recent
- * checkpoints must lie on Ogmios's chain. The hostnames and the address
- * network tag prove nothing.
+ * checkpoints must lie on Ogmios's chain (or, for MiniKupo proxies like Demeter
+ * that return 404 on /checkpoints, Kupo's /health tip slot must agree with
+ * Ogmios's queryNetwork/tip). The hostnames and the address network tag prove nothing.
  */
 const verifyChain = (
   environment: Environment,
@@ -1252,15 +1331,70 @@ const verifyChain = (
 
     const op = "GET /checkpoints";
     const client = yield* HttpClient.HttpClient;
-    const text = yield* kupoGet(
+    const checkpointsText = yield* kupoGet(
       client,
       kupoUrl,
       "/checkpoints",
       kupoHeaders,
       secrets,
       op,
+    ).pipe(
+      retryRead(op, (error) => error.retryable && error.reason !== "Timeout"),
+      Effect.map(Option.some),
+      Effect.catchIf(
+        (error) => error.status === 404,
+        () => Effect.succeed(Option.none<string>()),
+      ),
     );
-    const checkpoints = yield* decodeKupoJson(op, text, KupoCheckpoints).pipe(
+
+    if (Option.isNone(checkpointsText)) {
+      const healthOp = "GET /health";
+      const healthText = yield* kupoGet(
+        client,
+        kupoUrl,
+        "/health",
+        kupoHeaders,
+        secrets,
+        healthOp,
+      ).pipe(
+        retryRead(
+          healthOp,
+          (error) => error.retryable && error.reason !== "Timeout",
+        ),
+      );
+      const health = yield* decodeKupoJson(healthOp, healthText, KupoHealth);
+      if (health.most_recent_checkpoint === null) {
+        return yield* new ProviderError({
+          op: healthOp,
+          cause: new Error("Kupo has no checkpoint yet"),
+          retryable: false,
+        });
+      }
+      const rawTip = yield* ogmios.request("queryNetwork/tip", {});
+      const tip = yield* Schema.decodeUnknownEffect(OgmiosTip)(rawTip).pipe(
+        Effect.mapError((cause) =>
+          decodeError(
+            "queryNetwork/tip",
+            `invalid Ogmios tip: ${cause.message}`,
+          ),
+        ),
+      );
+      const ogmiosSlot = tip === "origin" ? 0 : tip.slot;
+      const kupoSlot = health.most_recent_checkpoint;
+      if (Math.abs(kupoSlot - ogmiosSlot) > MAX_TIP_SLOT_DRIFT) {
+        return yield* envError(
+          "KUPO_URL",
+          `Kupo tip slot ${kupoSlot} does not match OGMIOS_URL tip slot ${ogmiosSlot} (drift exceeds ${MAX_TIP_SLOT_DRIFT} slots)`,
+        );
+      }
+      return;
+    }
+
+    const checkpoints = yield* decodeKupoJson(
+      op,
+      checkpointsText.value,
+      KupoCheckpoints,
+    ).pipe(
       Effect.mapError((error) =>
         decodeError(
           op,
@@ -1488,7 +1622,7 @@ export const scriptUtxos = <K extends string>(
             provider.unspentOutputs(addressFromValidator(networkId, script)),
             (utxos) => [name, utxos] as const,
           ),
-        { concurrency: "unbounded" },
+        { concurrency: KUPO_CONCURRENCY },
       ),
     );
     return (name: K) => read.get(name) ?? [];
