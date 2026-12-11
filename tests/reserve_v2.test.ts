@@ -73,13 +73,13 @@ const constr = (index: bigint, fields: PlutusData[]) => {
   return PlutusData.newConstrPlutusData(new ConstrPlutusData(index, list));
 };
 
-const [INIT, RELEASE, PAUSE, UNPAUSE] = (
-  ["Init", "Release", "Pause", "Unpause"] as const
-).map((action) => serialize(Contracts.ReserveAction, action));
+const INIT = serialize(Contracts.ReserveAction, "Init");
+const RELEASE = serialize(Contracts.ReserveAction, "Release");
+const PAUSE = serialize(Contracts.ReserveAction, "Pause");
+const UNPAUSE = serialize(Contracts.ReserveAction, "Unpause");
 
-const [MINT_INIT, BURN_INIT] = (
-  ["MintInitTokens", "BurnInitToken"] as const
-).map((action) => serialize(Contracts.InitTokenAction, action));
+const MINT_INIT = serialize(Contracts.InitTokenAction, "MintInitTokens");
+const BURN_INIT = serialize(Contracts.InitTokenAction, "BurnInitToken");
 
 const reserveState = (
   curve_remaining_star: bigint,

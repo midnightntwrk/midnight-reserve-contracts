@@ -210,15 +210,16 @@ export const conway = <D>(
           : LedgerCredential.fromCore(ledgerCredential(o.address.stake)),
       ).toBech32() as Cardano.PaymentAddress,
       value: { coins: BigInt(o.value.lovelace), assets },
-      datum: o.datum === null ? undefined : encode(o.datum),
-      scriptReference:
-        o.reference_script === undefined
-          ? undefined
-          : {
+      ...(o.datum === null ? {} : { datum: encode(o.datum) }),
+      ...(o.reference_script === undefined
+        ? {}
+        : {
+            scriptReference: {
               __type: Cardano.ScriptType.Native,
               kind: Cardano.NativeScriptKind.RequireSignature,
               keyHash: Ed25519KeyHashHex(o.reference_script),
             },
+          }),
     });
   };
   const input = <E>(i: Input<E>) =>
@@ -278,29 +279,27 @@ export const conway = <D>(
     outputs: tx.outputs.map((o) => output(o, datum).toCore()),
     fee: 0n,
     validityInterval: {
-      invalidBefore:
-        tx.validity.lower === null
-          ? undefined
-          : Cardano.Slot(Number(tx.validity.lower)),
-      invalidHereafter:
-        tx.validity.upper === null
-          ? undefined
-          : Cardano.Slot(Number(tx.validity.upper)),
+      ...(tx.validity.lower === null
+        ? {}
+        : { invalidBefore: Cardano.Slot(Number(tx.validity.lower)) }),
+      ...(tx.validity.upper === null
+        ? {}
+        : { invalidHereafter: Cardano.Slot(Number(tx.validity.upper)) }),
     },
     withdrawals: withdrawals.map((w) => ({
       stakeAddress: rewardAccount(w.credential),
       quantity: BigInt(w.amount),
     })),
     certificates,
-    mint: mint.size > 0 ? mint : undefined,
+    ...(mint.size > 0 ? { mint } : {}),
     // A signer is a 28-byte key hash on the ledger; a vector's 27- or 29-byte key cannot sign.
     requiredExtraSignatures: tx.extra_signatories
       .filter((s) => s.length === 56)
       .map(Ed25519KeyHashHex),
-    votingProcedures:
-      tx.voters.length === 0
-        ? undefined
-        : tx.voters.map((v) => ({
+    ...(tx.voters.length === 0
+      ? {}
+      : {
+          votingProcedures: tx.voters.map((v) => ({
             voter: {
               __typename: Cardano.VoterType.dRepScriptHash,
               credential: {
@@ -320,10 +319,11 @@ export const conway = <D>(
               },
             ],
           })),
-    proposalProcedures:
-      tx.guardrails.length === 0
-        ? undefined
-        : tx.guardrails.map((g) => ({
+        }),
+    ...(tx.guardrails.length === 0
+      ? {}
+      : {
+          proposalProcedures: tx.guardrails.map((g) => ({
             deposit: 100_000_000_000n,
             rewardAccount: rewardAccount({ VerificationKey: "0a".repeat(28) }),
             governanceAction: {
@@ -337,6 +337,7 @@ export const conway = <D>(
               dataHash: Hash32ByteBase16("00".repeat(32)),
             },
           })),
+        }),
   };
 
   const redeemers: Cardano.Redeemer[] = [];

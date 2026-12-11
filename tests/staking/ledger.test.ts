@@ -109,7 +109,7 @@ const utxoWithDatum = async (
     (u) => u.output().datum()?.asInlineData()?.toCbor() === datum.toCbor(),
   );
   expect(found).toHaveLength(1);
-  return found[0];
+  return found[0]!;
 };
 
 /** Registers the script's stake credential: night_registration and night_staking accept it. */
@@ -207,7 +207,7 @@ describe("night_registration and night_staking on the ledger", () => {
         }),
       ]);
       body.setCerts(certificates);
-      expect(body.certs()!.values()[0].toCore().__typename).toBe(
+      expect(body.certs()!.values()[0]!.toCore().__typename).toBe(
         CertificateType.StakeRegistrationDelegation,
       );
       await emulator.expectScriptFailure(combined, refusal("Publish"));
