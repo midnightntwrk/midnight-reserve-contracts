@@ -291,6 +291,78 @@ describe("the endpoints' chain must be --network's", () => {
         expect(urls).toEqual(["http://kupo.invalid/checkpoints"]);
       }),
   );
+
+  it.live(
+    "when /checkpoints returns 404 (MiniKupo/Demeter), verifyChain falls back to /health and Ogmios queryNetwork/tip",
+    () =>
+      Effect.gen(function* () {
+        const calls: string[] = [];
+        const ogmios = fakeOgmios("ws://ogmios.invalid", (method) => {
+          calls.push(method);
+          if (method === "queryNetwork/genesisConfiguration") {
+            return Effect.succeed(GENESIS.preview);
+          }
+          if (method === "queryNetwork/tip") {
+            return Effect.succeed({ slot: 130_346_737, id: "aa".repeat(32) });
+          }
+          return Effect.die(`unexpected Ogmios method: ${method}`);
+        });
+        const kupo = (slot: number) =>
+          Layer.succeed(HttpClient.HttpClient)(
+            HttpClient.make((request) => {
+              calls.push(request.url);
+              if (request.url.endsWith("/checkpoints")) {
+                return Effect.succeed(
+                  HttpClientResponse.fromWeb(
+                    request,
+                    new Response("", { status: 404 }),
+                  ),
+                );
+              }
+              if (request.url.endsWith("/health")) {
+                return Effect.succeed(
+                  HttpClientResponse.fromWeb(
+                    request,
+                    new Response(
+                      JSON.stringify({ most_recent_checkpoint: slot }),
+                      { status: 200 },
+                    ),
+                  ),
+                );
+              }
+              return Effect.die(`unexpected Kupo URL: ${request.url}`);
+            }),
+          );
+
+        yield* Effect.provide(
+          Effect.flatMap(Provider, () => Effect.void),
+          Layer.provide(
+            Provider.kupmios("preview", "https://kupo.invalid", ogmios),
+            kupo(130_346_700),
+          ),
+        );
+        expect(calls).toEqual([
+          "queryNetwork/genesisConfiguration",
+          "https://kupo.invalid/checkpoints",
+          "https://kupo.invalid/health",
+          "queryNetwork/tip",
+        ]);
+
+        const drifted = yield* Effect.flip(
+          Effect.provide(
+            Effect.flatMap(Provider, () => Effect.void),
+            Layer.provide(
+              Provider.kupmios("preview", "https://kupo.invalid", ogmios),
+              kupo(140_500_000),
+            ),
+          ),
+        );
+        expect(drifted).toMatchObject({
+          _tag: "ConfigError",
+          key: "KUPO_URL",
+        });
+      }),
+  );
 });
 
 describe("Kupmios custom headers, confirmation, and bigint JSON", () => {
