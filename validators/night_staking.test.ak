@@ -62,6 +62,9 @@ const delay = config.unbonding_delay_ms
 /// The unbond time the tests use, and a validity interval around it.
 const t = 1_800_000_600_000
 
+/// A lock's attributes with no entry: an empty map, which an untyped `[]` is not.
+const no_attributes: Pairs<ByteArray, Data> = []
+
 const staking =
   DelegationLock {
     owner: VerificationKey(key),
@@ -69,7 +72,7 @@ const staking =
     reward_address: reward,
     return_address: returns,
     unbond_at: None,
-    attributes: [],
+    attributes: no_attributes,
   }
 
 const unbonding = DelegationLock { ..staking, unbond_at: Some(t) }
@@ -501,7 +504,7 @@ test unlock_without_pool_node() {
   withdraw(unlock_tx(lock_input(deposit, 1_000, unbonding), t + delay))
 }
 
-// Attributes: the contract does not check them.
+// Attributes (rule 2, Output): a map, whose entries the contract does not read.
 
 test lock_repeated_attribute_name() {
   // Attribute values are Data; a module constant typed Data does not compile here.
@@ -523,6 +526,34 @@ test lock_unknown_attribute_names() {
 test update_changes_attributes() {
   let one: Data = 1
   updates(DelegationLock { ..staking, attributes: [Pair("a", one)] })
+}
+
+test lock_attribute_name_not_bytes() {
+  let one: Data = 1
+  locks(DelegationLock { ..staking, attributes: [Pair(1, one)] })
+}
+
+test lock_attributes_list() fail {
+  let list: List<Int> = []
+  locks(DelegationLock { ..staking, attributes: list })
+}
+
+test lock_attributes_integer() fail {
+  let integer: Data = 1
+  locks(DelegationLock { ..staking, attributes: integer })
+}
+
+test lock_attributes_bytes() fail {
+  locks(DelegationLock { ..staking, attributes: #"00" })
+}
+
+test lock_attributes_constructor() fail {
+  locks(DelegationLock { ..staking, attributes: Some(1) })
+}
+
+test update_changes_attributes_to_a_list() fail {
+  let list: List<Int> = []
+  updates(DelegationLock { ..staking, attributes: list })
 }
 
 test update_changes_pool_id() {

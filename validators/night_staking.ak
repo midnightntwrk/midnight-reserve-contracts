@@ -117,6 +117,9 @@ validator night_staking {
 
             expect lock: DelegationLock = datum
 
+            // Rule 2, Output: attributes is a map; none of its entries is read.
+            expect _ = lock.attributes |> builtin.un_map_data
+
             let ada, _ <- lock_value(output.value, own_hash)
 
             // Rule 7, Withdrawal: the lock is the first output. Rule 2, Output: a new
@@ -166,6 +169,9 @@ validator night_staking {
             expect InlineDatum(after_datum) = output.datum
 
             expect after: DelegationLock = after_datum
+
+            // Rule 2, Output: attributes is a map.
+            expect _ = after.attributes |> builtin.un_map_data
 
             let _, cnight_before <- lock_value(input.value, own_hash)
 
