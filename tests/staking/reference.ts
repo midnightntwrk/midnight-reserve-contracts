@@ -132,6 +132,7 @@ const hashOf = (c: Credential) =>
 /** Exactly one asset, with the empty name and the given quantity. */
 const single = (assets: Asset[], quantity: bigint) =>
   assets.length === 1 &&
+  assets[0] !== undefined &&
   assets[0].name === "" &&
   BigInt(assets[0].quantity) === quantity;
 /** Rule 5: a key credential by its hash in extra_signatories, a script credential by a withdrawal from it. */
@@ -182,7 +183,7 @@ export function checkStaking(
       ({ output: o }) =>
         same(o.address.payment, { Script: k.registration_script_hash }) &&
         single(o.value.assets, 1n) &&
-        o.value.assets[0].policy === k.registration_script_hash &&
+        o.value.assets[0]?.policy === k.registration_script_hash &&
         o.datum !== null &&
         "Registration" in o.datum &&
         o.datum.Registration.active &&
@@ -235,8 +236,6 @@ export function checkStaking(
     failed.add(7);
     return verdict(failed);
   }
-  const [input] = ins;
-  const [output] = outs;
 
   /**
    * Rule 2, Output; rule 3 lets `unbond_at` be Some. `attributes` is not checked (user decision
@@ -259,6 +258,7 @@ export function checkStaking(
   };
 
   if (redeemer === "Lock") {
+    const output = outs[0]!;
     // Lock (the MIP's Create, renamed by the user 2026-11-13). The lock is outputs[0] (user
     // decision 11-17).
     if (!single(mint, 1n)) failed.add(1);
@@ -272,6 +272,8 @@ export function checkStaking(
     if (output.datum !== null && !authorizes(tx, output.datum.owner))
       failed.add(5);
   } else if (redeemer === "Update") {
+    const input = ins[0]!;
+    const output = outs[0]!;
     // Rule 3: an Update keeps unbond_at None, may change pool_id, reward_address and attributes, and
     // return_address only under its own payment credential; it needs the pool's node as a
     // reference input only when pool_id changes; the lock is outputs[0]. A lock whose unbond_at is
@@ -306,6 +308,8 @@ export function checkStaking(
     )
       failed.add(5);
   } else if (redeemer === "Unbond") {
+    const input = ins[0]!;
+    const output = outs[0]!;
     // Rule 3: an Unbond sets unbond_at from None to exactly the validity upper bound and changes
     // nothing else but its ADA, which keeps at least lock_deposit_lovelace, as at an Update (user
     // decision 12-01); the lock is outputs[0].
@@ -353,6 +357,7 @@ export function checkStaking(
     )
       failed.add(5);
   } else {
+    const input = ins[0]!;
     // Unlock (the MIP's Remove, renamed by the user 2026-11-13): rule 4, Burn.
     const lock = input.datum;
     const lower = tx.validity.lower;
@@ -672,7 +677,7 @@ export function checkRegistration(
         atAddress(i.output) &&
         !(
           single(i.output.value.assets, 1n) &&
-          i.output.value.assets[0].policy === k.script_hash
+          i.output.value.assets[0]?.policy === k.script_hash
         ),
     )
   ) {
@@ -759,7 +764,8 @@ export function checkRegistration(
       !("Tail" in tail) ||
       !reserved.every(
         (n, i) =>
-          "Reserved" in n && (i === 0 || crchBelow(id(reserved[i - 1]), id(n))),
+          "Reserved" in n &&
+          (i === 0 || crchBelow(id(reserved[i - 1]!), id(n))),
       ) ||
       !single(mint, BigInt(created.length))
     )
@@ -821,7 +827,7 @@ export function checkRegistration(
       (poolAnchor !== undefined) !== twoAnchors ||
       tx.outputs.slice(0, created.length).some((o) => !hasToken(o.value)) ||
       crchAnchor === undefined ||
-      crchEdges([crchAnchor])[0][0] !== id(n) ||
+      crchEdges([crchAnchor])[0]?.[0] !== id(n) ||
       rest.length > 0 ||
       (poolKey === null
         ? poolAnchor !== undefined
@@ -842,6 +848,8 @@ export function checkRegistration(
       mint.length > 0 ||
       nodes.length !== 1 ||
       tx.outputs[0] !== created[0] ||
+      s === undefined ||
+      after === undefined ||
       !("Registration" in s) ||
       !s.Registration.active ||
       !("Registration" in after) ||
