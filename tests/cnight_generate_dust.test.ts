@@ -16,7 +16,7 @@ import {
 import { serialize } from "@blaze-cardano/data";
 import { Emulator } from "@blaze-cardano/emulator";
 import * as Contracts from "../deployed-scripts/mainnet/contract_blueprint";
-import { describe, test } from "bun:test";
+import { describe, expect, test } from "vite-plus/test";
 
 describe("CNIGHT Generate Dust", () => {
   const amount = 100_000_000n; // 100 ADA
@@ -217,12 +217,14 @@ describe("CNIGHT Generate Dust", () => {
         dust_address: updatedDustAddress2,
       };
 
+      const [scriptUtxo0, scriptUtxo1] = scriptUtxos;
+      if (!scriptUtxo0 || !scriptUtxo1) expect.fail("expected 2 script UTxOs");
       await emulator.expectValidTransaction(
         blaze,
         blaze
           .newTransaction()
-          .addInput(scriptUtxos[0], serialize(Contracts.DustAction, "Create"))
-          .addInput(scriptUtxos[1], serialize(Contracts.DustAction, "Create"))
+          .addInput(scriptUtxo0, serialize(Contracts.DustAction, "Create"))
+          .addInput(scriptUtxo1, serialize(Contracts.DustAction, "Create"))
           .addWithdrawal(
             RewardAccount.fromCredential(
               Credential.fromCore({
@@ -360,14 +362,16 @@ describe("CNIGHT Generate Dust", () => {
       // Get the script UTxOs
       const scriptUtxos =
         await blaze.provider.getUnspentOutputs(dustGeneratorAddress);
+      const [burnUtxo0, burnUtxo1] = scriptUtxos;
+      if (!burnUtxo0 || !burnUtxo1) expect.fail("expected 2 script UTxOs");
 
       // Burn both NFTs by spending both UTxOs and minting -2
       await emulator.expectValidTransaction(
         blaze,
         blaze
           .newTransaction()
-          .addInput(scriptUtxos[0], serialize(Contracts.DustAction, "Burn"))
-          .addInput(scriptUtxos[1], serialize(Contracts.DustAction, "Burn"))
+          .addInput(burnUtxo0, serialize(Contracts.DustAction, "Burn"))
+          .addInput(burnUtxo1, serialize(Contracts.DustAction, "Burn"))
           .addMint(
             PolicyId(dustGenerator.Script.hash()),
             new Map([[AssetName(""), -2n]]),

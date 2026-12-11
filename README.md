@@ -4,74 +4,88 @@ Governance smart contracts for the Midnight network, deployed on Cardano. Manage
 
 ## Quick Start
 
+Requires [Aiken](https://aiken-lang.org), [just](https://just.systems) and
+[Vite+](https://viteplus.dev) (`vp`, which brings Node and pnpm).
+
 ```bash
-# Build contracts (generates plutus.json and contract_blueprint.ts)
-just build
-
-# Run on-chain Aiken tests
-just check
-
-# Run emulator integration tests (requires build first)
-bun test
+vp install                  # dependencies
+just build                  # compile the contracts: plutus.json, contract_blueprint.ts
+just check                  # Aiken tests, lint, type check
+vp test                     # TypeScript tests over the Blaze emulator
+just cli --help             # the commands; just cli <command> --help for one
 ```
+
+Set the environment values the CLI reads in `.env` (`DEPLOYER_ADDRESS`,
+`SIGNING_PRIVATE_KEY`, the Kupo and Ogmios endpoints below, and for governance
+transactions `TECH_AUTH_PRIVATE_KEYS` and `COUNCIL_PRIVATE_KEYS`).
 
 ## Project Structure
 
 ```
 ├── validators/       # On-chain validator entry points (Aiken)
 ├── lib/              # Shared Aiken helpers
-├── cli-yargs/        # TypeScript CLI for deployment and transactions
+├── cli/              # TypeScript CLI (Effect 4, Blaze) for deployment and transactions
 ├── tests/            # Blaze emulator integration tests
-├── deployments/      # Network-specific deployment artifacts
-├── docs/             # Specifications, one directory per domain
-└── plans/            # Implementation plans, one directory per domain
+├── deployed-scripts/ # The record of what is deployed, per environment
+├── deployments/      # Transaction files the CLI writes, per environment
+└── docs/             # Specifications, one directory per domain
 ```
 
 ## Documentation
 
+- [`docs/architecture/cli.md`](docs/architecture/cli.md) - CLI architecture: flow, services, contract sources, record, layout
+- [`docs/architecture/cli-ux.md`](docs/architecture/cli-ux.md) - CLI UX reference: verbatim success and failure outputs across all subcommands
+- [`docs/architecture/contracts.md`](docs/architecture/contracts.md) - contracts architecture: component pattern, upgrade lifecycle, audit map, hash pinning, known issues
+- [`docs/architecture/testing.md`](docs/architecture/testing.md) - test layers, rules, what exists today
+- [`docs/governance/runbook.md`](docs/governance/runbook.md) - live deployment and operation with the CLI
 - [`docs/governance/validators.md`](docs/governance/validators.md) - validator constraint tags (RF-1, FC-2, ...) for audit
 - [`docs/governance/transactions.md`](docs/governance/transactions.md) - transaction construction by operation
 - [`docs/governance/upgrade.md`](docs/governance/upgrade.md) - Forever/Two-Stage upgrade flow
 - [`docs/governance/transaction-identification.md`](docs/governance/transaction-identification.md) - CIP-20 metadata for governance transactions
-- [`CLAUDE.md`](CLAUDE.md) - development guidelines, audit boundaries, workspace docs under `.claude/docs/`
+- [`CLAUDE.md`](CLAUDE.md) - development guidelines and audit boundaries
 
 ## CLI Commands
 
-The CLI (`cli-yargs/`, Blaze Cardano SDK) builds unsigned transactions for
-offline signing. `bun run cli-yargs/index.ts <command> --help` lists flags.
+The CLI (`cli/`) builds unsigned transactions for offline signing and
+writes them under `deployments/<env>/`; only `sign-and-submit` and
+`combine-signatures` submit. `just cli <command> --help` lists the flags.
 
 | Command | Description |
 |---|---|
-| `deploy` | Generate initial deployment transactions (one-shot, always uses build blueprint) |
-| `deploy-staging-track` | Deploy staging track forever validators |
-| `deploy-cnight-minting` | Deploy cNIGHT minting two-stage upgrade contracts |
-| `change-council` | Update council multisig state |
-| `change-tech-auth` | Update technical authority multisig state |
-| `change-federated-ops` | Update federated operators state |
-| `change-terms` | Update terms and conditions |
-| `migrate-federated-ops` | Migrate federated ops to new logic (always unsigned) |
-| `mint-staging-state` | Mint StagingState NFT for a v2 logic contract |
-| `mint-tcnight` | Mint or burn TCnight tokens (non-mainnet only) |
-| `stage-upgrade` | Stage a v2 logic upgrade |
-| `promote-upgrade` | Promote a staged upgrade to main track |
-| `register-gov-auth` | Register gov auth scripts as stake credentials |
-| `simple-tx` | Generate dust/funding transactions |
-| `info` | Display contract addresses and deployment info |
-| `verify` | Verify on-chain state against expected configuration |
-| `generate-key` | Generate a new signing key |
-| `sign-and-submit` | Sign and submit a transaction to the network (**submits for real**) |
-| `combine-signatures` | Combine multiple signatures into a signed transaction |
-| `build` | Build Aiken contracts |
-| `build-from-deployed` | Build contract blueprint from deployed scripts |
+| `deploy` | Generate the deployment transactions (`--components` for some; `cnight-minting` only when named) |
+| `deploy-staging-track` | Generate the staging forever deployment transactions |
+| `change-council` | Update the council members |
+| `change-tech-auth` | Update the technical authority members |
+| `change-federated-ops` | Update the federated operators |
+| `change-terms` | Change the terms and conditions hash and URL |
+| `migrate-federated-ops` | Migrate the federated ops datum from v1 to v2 (after the v2 logic is promoted) |
+| `mint-staging-state` | Mint the StagingState NFT of a v2 logic |
+| `stage-upgrade` | Stage a new logic hash for a two-stage validator |
+| `promote-upgrade` | Promote the staged logic to main |
+| `register-gov-auth` | Register the main and staging gov auth stake credentials |
+| `register-cnight-mint-logic` | Register the cNIGHT mint logic stake credential |
+| `register-logic` | Register a logic stake credential by its hash, e.g. a staged logic before `promote-upgrade` |
+| `run-cnight-mint-mainnet` | Run the cNIGHT mint forever and logic withdrawals |
+| `merge-utxos` | Merge two UTxOs at a reserve or ICS forever into one |
+| `mint-tcnight` | Mint or burn TCnight tokens (test environments only) |
+| `simple-tx` | Pay the deployer (or `--to`) several outputs, e.g. for one-shot UTxOs |
+| `info` | Contract addresses and deployment info; `--save` writes the release report |
+| `verify` | Check the deployed record against the chain |
+| `dust-participants` | Count the registered dust participants |
+| `generate-key` | Generate a signing key and its address |
+| `sign-and-submit` | Sign a transaction or deployment file with the deployer key and submit it (**submits for real**) |
+| `combine-signatures` | Add wallet witnesses to a transaction and submit it (**submits for real**) |
+| `build` | Compile the contracts and generate the TypeScript bindings (`--from-deployed` for a deployed environment) |
 
 ```bash
-bun run cli-yargs/index.ts deploy --network preview --output deploy-tx.cbor
-# Sign with wallet, then:
-bun run cli-yargs/index.ts sign-and-submit --tx deploy-tx.cbor --network preview
+just cli change-council -n preview --tx-hash <h> --tx-index <i>
+just cli sign-and-submit -n preview deployments/preview/change-council-tx.json
 ```
 
-Adding a command: create `cli-yargs/commands/<name>/index.ts` exporting
-`command`, `describe`, `builder`, `handler`; register it in `cli-yargs/index.ts`.
+See [`docs/governance/runbook.md`](docs/governance/runbook.md) for the
+full deployment sequence and
+[`docs/architecture/cli.md`](docs/architecture/cli.md) for how a command is
+built.
 
 ## Environment Configuration
 
@@ -79,45 +93,47 @@ The CLI maps Midnight deployment environments to their underlying Cardano networ
 
 | Environment | Cardano Network | Notes |
 |-------------|-----------------|-------|
-| `local`, `emulator` | (emulator) | Local emulator, no real network |
+| `emulator` | (emulator) | In-process Blaze emulator, no real network |
+| `local` | Local Cardano devnet (magic 42) | `midnight-node`'s local-environment via Kupmios |
 | `preview` | Cardano Preview | Direct mapping |
 | `qanet` | Cardano Preview | Midnight QA environment |
 | `govnet` | Cardano Preview | Midnight Governance environment |
 | `devnet` | Cardano Preview | Midnight Devnet environment |
 | `preprod` | Cardano Preprod | Direct mapping |
 | `mainnet` | Cardano Mainnet | Direct mapping |
-| (unknown) | (emulator) | Fallback with warning |
 
 ### Using the `--network` Flag
 
-All CLI commands accept the `--network` flag with any environment name:
+Every command that reads the chain takes `--network` (`-n`) with one of these environments; another name is refused:
 
 ```bash
-bun cli deploy --network preview      # Uses Cardano Preview
-bun cli deploy --network qanet        # Uses Cardano Preview
-bun cli deploy --network govnet       # Uses Cardano Preview
-bun cli deploy --network devnet       # Uses Cardano Preview
-bun cli deploy --network preprod      # Uses Cardano Preprod
-bun cli info --network mainnet        # Uses Cardano Mainnet
+just cli deploy --network preview      # Uses Cardano Preview
+just cli deploy --network qanet        # Uses Cardano Preview
+just cli deploy --network govnet       # Uses Cardano Preview
+just cli deploy --network devnet       # Uses Cardano Preview
+just cli deploy --network preprod      # Uses Cardano Preprod
+just cli info --network mainnet        # Uses Cardano Mainnet
 ```
 
-### API Key Environment Variables
+### Chain Provider Environment Variables
 
-Set the appropriate API key for your target Cardano network:
+Every network except the emulator reads the chain through Kupmios: Kupo for
+UTxOs and Ogmios for parameters and submission.
+Point both at the target network (`--provider emulator` runs on an empty
+emulator instead):
 
-**Blockfrost (default provider):**
-- `BLOCKFROST_PREVIEW_API_KEY` - For preview, qanet, devnet
-- `BLOCKFROST_PREPROD_API_KEY` - For preprod
-- `BLOCKFROST_MAINNET_API_KEY` - For mainnet
-
-**Maestro (alternative provider, use `--provider maestro`):**
-- `MAESTRO_PREVIEW_API_KEY`
-- `MAESTRO_PREPROD_API_KEY`
-- `MAESTRO_MAINNET_API_KEY`
-
-**Kupmios (self-hosted, use `--provider kupmios`):**
 - `KUPO_URL` - Kupo endpoint URL
 - `OGMIOS_URL` - Ogmios endpoint URL
+
+Both are read as secrets, so a hosted endpoint may carry its API key in the URL.
+
+Before a command runs, the CLI checks that both are on the chain `--network`
+names and refuses them otherwise: Ogmios's Shelley genesis (network magic,
+network and start time) must be mainnet's, preprod's, or preview's for preview,
+qanet, govnet and devnet; for local it must be midnight-node's local-environment
+chain (magic 42, testnet; its start changes on every boot, so it is not checked);
+and Kupo's recent
+checkpoints must be on Ogmios's chain.
 
 ### Deployment Directory Structure
 
@@ -132,7 +148,7 @@ deployments/
 
 Each directory contains transaction files and deployment metadata specific to that environment.
 
-See `cli-yargs/lib/network-mapping.ts` for the implementation details.
+See `cli/config.ts` (`environmentOf`) for the mapping.
 
 ## Contributing
 
