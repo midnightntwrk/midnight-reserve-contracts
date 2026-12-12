@@ -238,8 +238,9 @@ export function checkStaking(
   }
 
   /**
-   * Rule 2, Output; rule 3 lets `unbond_at` be Some. `attributes` is not checked (user decision
-   * 2026-11-13). A lock carries no reference script (user decision 11-19).
+   * Rule 2, Output; rule 3 lets `unbond_at` be Some. `attributes` is a map by its type, and
+   * nothing inside it is checked (user decision 2026-11-13). A lock carries no reference script
+   * (user decision 11-19).
    */
   const lockOk = (o: Output<DelegationLock>, unbond: boolean) => {
     const d = o.datum;

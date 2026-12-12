@@ -2393,7 +2393,7 @@
       "name": "lock: repeated attribute name accepted",
       "source": {
         "line": null,
-        "text": "user decision 11-13: the contracts do not check attributes"
+        "text": "user decision 11-13: the contracts check nothing inside attributes"
       },
       "redeemer": "Lock",
       "tx": {
@@ -2565,7 +2565,7 @@
       "name": "update: repeated attribute name accepted",
       "source": {
         "line": null,
-        "text": "user decision 11-13: the contracts do not check attributes"
+        "text": "user decision 11-13: the contracts check nothing inside attributes"
       },
       "redeemer": "Update",
       "tx": {
