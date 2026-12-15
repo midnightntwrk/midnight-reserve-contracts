@@ -94,7 +94,7 @@ fn registered(pool_id: ByteArray, active: Bool) -> Input {
       datum: InlineDatum(
         Registration {
           active,
-          crch: bytes(32),
+          crch: bytes(33),
           prev_crch: "",
           pool_id,
           prev_pool: "",
