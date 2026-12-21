@@ -460,7 +460,6 @@ fn node_output(output: Output, own_hash: PolicyId) -> Node {
                 Script(hash) -> hash
               },
             ) == 28,
-            builtin.length_of_bytearray(reward_address) == 32,
             fixed_cost >= 0,
             fixed_cost <= max_fixed_cost,
           }

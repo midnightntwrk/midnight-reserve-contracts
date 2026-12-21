@@ -51,7 +51,7 @@
     "crch_signature": [any length],
     "keys": [any (not checked)],
     "signatures": [any (not checked)],
-    "reward_address": [32 bytes],
+    "reward_address": [any length],
     "fixed_cost": [0 to $2^128 - 1$],
     "attributes": [any (not checked)],
   ),

@@ -20,7 +20,8 @@ pub type DelegationLock {
   owner: Credential,
   /// The id of the pool the cNIGHT backs.
   pool_id: ByteArray,
-  /// The Midnight address that claims the rewards.
+  /// The Midnight address that claims the rewards. Midnight's to read, so its length is not
+  /// checked (user decision, 12-21).
   reward_address: ByteArray,
   /// The Cardano address that receives the cNIGHT at an Unlock (rule 4). Its payment
   /// credential may also authorize an Unbond, an Unlock, and an Update that changes only
@@ -135,7 +136,6 @@ validator night_staking {
                     Script(hash) -> hash
                   },
                 ) == 28,
-                builtin.length_of_bytearray(lock.reward_address) == 32,
                 return_hash_28(lock.return_address),
                 lock.unbond_at == None,
                 builtin.length_of_bytearray(lock.pool_id) == 28,
@@ -211,7 +211,6 @@ validator night_staking {
                     withdrawals,
                   ),
                 },
-                builtin.length_of_bytearray(after.reward_address) == 32,
                 // Rule 3, Output: only a change of pool_id reads a pool's node; an
                 // unchanged pool_id was checked when it was set.
                 or {

@@ -286,15 +286,17 @@ test lock_pool_id_29_bytes() fail {
   locks(DelegationLock { ..staking, pool_id: bytes(29) })
 }
 
-test lock_reward_address_31_bytes() fail {
-  locks(DelegationLock { ..staking, reward_address: bytes(31) })
+// reward_address is Midnight's, so the contract checks no length for it (user decision,
+// 12-21).
+test lock_reward_address_empty() {
+  locks(DelegationLock { ..staking, reward_address: #"" })
 }
 
 test lock_reward_address_32_bytes() {
   locks(DelegationLock { ..staking, reward_address: bytes(32) })
 }
 
-test lock_reward_address_33_bytes() fail {
+test lock_reward_address_33_bytes() {
   locks(DelegationLock { ..staking, reward_address: bytes(33) })
 }
 
@@ -302,7 +304,7 @@ test update_pool_id_27_bytes() fail {
   updates(DelegationLock { ..staking, pool_id: bytes(27) })
 }
 
-test update_reward_address_33_bytes() fail {
+test update_reward_address_33_bytes() {
   updates(DelegationLock { ..staking, reward_address: bytes(33) })
 }
 

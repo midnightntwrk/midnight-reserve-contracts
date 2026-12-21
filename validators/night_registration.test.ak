@@ -1077,11 +1077,13 @@ test create_owner_script() {
   creates(registration(Fields { ..active, owner: Script(owner_script) }))
 }
 
-test create_reward_address_31_bytes() fail {
-  creates(registration(Fields { ..active, reward_address: bytes(31) }))
+// reward_address is Midnight's, so the contract checks no length for it (user decision,
+// 12-21).
+test create_reward_address_empty() {
+  creates(registration(Fields { ..active, reward_address: #"" }))
 }
 
-test create_reward_address_33_bytes() fail {
+test create_reward_address_33_bytes() {
   creates(registration(Fields { ..active, reward_address: bytes(33) }))
 }
 
@@ -1731,7 +1733,7 @@ test update_moves_node() fail {
   )
 }
 
-test update_reward_address_31_bytes() fail {
+test update_reward_address_31_bytes() {
   spends(
     update_tx(Fields { ..active, reward_address: bytes(31) }, 1_500_000, pool),
   )
