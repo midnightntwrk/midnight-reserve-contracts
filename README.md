@@ -117,15 +117,17 @@ just cli info --network mainnet        # Uses Cardano Mainnet
 
 ### Chain Provider Environment Variables
 
-Every network except the emulator reads the chain through Kupmios: Kupo for
-UTxOs and Ogmios for parameters and submission.
-Point both at the target network (`--provider emulator` runs on an empty
-emulator instead):
+By default, every network except the emulator reads the chain through Kupmios
+(Kupo for UTxOs and Ogmios for parameters, evaluation and submission). Point
+both at the target network (`--provider emulator` runs on an empty emulator;
+`--provider blockfrost` / `-p blockfrost` uses Blockfrost on public networks):
 
 - `KUPO_URL` - Kupo endpoint URL
 - `OGMIOS_URL` - Ogmios endpoint URL
+- `KUPO_HEADERS` / `OGMIOS_HEADERS` - optional JSON maps of auth headers (e.g. `{"dmtr-api-key":"..."}`)
+- `BLOCKFROST_PREVIEW_API_KEY` / `BLOCKFROST_PREPROD_API_KEY` / `BLOCKFROST_MAINNET_API_KEY` - used when `--provider blockfrost` (`-p blockfrost`) is passed
 
-Both are read as secrets, so a hosted endpoint may carry its API key in the URL.
+All provider URLs, headers and API keys are read as secrets and scrubbed from errors.
 
 Before a command runs, the CLI checks that both are on the chain `--network`
 names and refuses them otherwise: Ogmios's Shelley genesis (network magic,

@@ -1,6 +1,12 @@
 import {
   AssetId,
+  ExUnits,
+  HexBlob,
   PlutusData,
+  PlutusV3Script,
+  Redeemer,
+  Redeemers,
+  RedeemerTag,
   type Transaction,
   TransactionId,
   TransactionInput,
@@ -885,5 +891,413 @@ describe("submission on the emulator", () => {
         });
         expect(onChain).toBe(false);
       }),
+  );
+});
+
+describe("Blockfrost provider", () => {
+  it.live.each(["local", "emulator"] as const)(
+    "refuses --provider blockfrost on %s",
+    (environment) =>
+      Effect.gen(function* () {
+        const error = yield* Effect.flip(
+          Effect.provide(
+            Effect.flatMap(Provider, () => Effect.void),
+            Layer.provide(
+              Provider.layer(environment, "blockfrost"),
+              Layer.mergeAll(
+                ConfigProvider.layer(ConfigProvider.fromUnknown({})),
+                Layer.succeed(HttpClient.HttpClient)(
+                  HttpClient.make(() => Effect.die("no HTTP in this test")),
+                ),
+              ),
+            ),
+          ),
+        );
+        expect(error).toMatchObject({
+          _tag: "ConfigError",
+          key: "--provider",
+        });
+      }),
+  );
+
+  it.live.each([
+    ["preview", "BLOCKFROST_PREVIEW_API_KEY"],
+    ["qanet", "BLOCKFROST_PREVIEW_API_KEY"],
+    ["preprod", "BLOCKFROST_PREPROD_API_KEY"],
+    ["mainnet", "BLOCKFROST_MAINNET_API_KEY"],
+  ] as const)(
+    "--provider blockfrost on %s requires %s",
+    ([environment, envVar]) =>
+      Effect.gen(function* () {
+        const error = yield* Effect.flip(
+          Effect.provide(
+            Effect.flatMap(Provider, () => Effect.void),
+            Layer.provide(
+              Provider.layer(environment, "blockfrost"),
+              Layer.mergeAll(
+                ConfigProvider.layer(ConfigProvider.fromUnknown({})),
+                Layer.succeed(HttpClient.HttpClient)(
+                  HttpClient.make(() => Effect.die("no HTTP in this test")),
+                ),
+              ),
+            ),
+          ),
+        );
+        expect(error).toMatchObject({
+          _tag: "ConfigError",
+          key: envVar,
+          reason: "required but not set",
+        });
+      }),
+  );
+
+  it.live(
+    "decodes protocol parameters, paginates UTxOs (404 -> empty), deduplicates reference scripts, evaluates, submits and confirms",
+    () =>
+      Effect.gen(function* () {
+        const emulator = new Emulator([]);
+        yield* Effect.promise(() =>
+          emulator.register("alice", new Value(100_000_000n)),
+        );
+        const address = yield* Effect.promise(() =>
+          emulator.addressOf("alice"),
+        );
+        const emptyAddress = yield* Effect.promise(() =>
+          emulator.addressOf("empty"),
+        );
+        const tx = yield* Effect.promise(() =>
+          emulator.as("alice", (blaze, addr) =>
+            blaze.newTransaction().payLovelace(addr, 5_000_000n).complete(),
+          ),
+        );
+        const ws = tx.witnessSet();
+        ws.setRedeemers(
+          Redeemers.fromCore([
+            new Redeemer(
+              RedeemerTag.Spend,
+              0n,
+              PlutusData.newInteger(0n),
+              new ExUnits(100_000n, 50_000_000n),
+            ).toCore(),
+          ]),
+        );
+        tx.setWitnessSet(ws);
+
+        const txHash = "ab".repeat(32);
+        const policyId = "11".repeat(28);
+        const datumHash = "22".repeat(32);
+        const inlineDatum = PlutusData.newInteger(99n);
+        const scriptBytes = new PlutusV3Script(
+          HexBlob("4d01000033222220051200120011"),
+        ).rawBytes();
+        const scriptHash = "33".repeat(28);
+        const bigSupply = "24000000000000001";
+
+        const seenUrls: string[] = [];
+        const seenProjectIds: (string | undefined)[] = [];
+        let scriptMetaCalls = 0;
+
+        const page1 = Array.from({ length: 100 }, (_, i) => ({
+          tx_hash: txHash,
+          output_index: i,
+          amount: [
+            { unit: "lovelace", quantity: "2000000" },
+            ...(i === 0
+              ? [{ unit: `${policyId}634e49474854`, quantity: bigSupply }]
+              : []),
+          ],
+          data_hash: i === 1 ? datumHash : null,
+          inline_datum: i === 0 ? inlineDatum.toCbor() : null,
+          reference_script_hash: i < 3 ? scriptHash : null,
+        }));
+        const page2 = [
+          {
+            tx_hash: txHash,
+            output_index: 100,
+            amount: [{ unit: "lovelace", quantity: "3000000" }],
+            data_hash: null,
+            inline_datum: null,
+            reference_script_hash: null,
+          },
+        ];
+
+        let evalMode: "ok" | "fail" = "ok";
+
+        const http = Layer.succeed(HttpClient.HttpClient)(
+          HttpClient.make((request) => {
+            seenUrls.push(request.url);
+            seenProjectIds.push(request.headers["project_id"]);
+            if (request.url.endsWith("/epochs/latest/parameters")) {
+              return Effect.succeed(
+                HttpClientResponse.fromWeb(
+                  request,
+                  new Response(
+                    JSON.stringify({
+                      coins_per_utxo_size: "4310",
+                      max_tx_size: 16384,
+                      min_fee_a: 44,
+                      min_fee_b: 155381,
+                      max_block_size: 90112,
+                      max_block_header_size: 1100,
+                      key_deposit: "2000000",
+                      pool_deposit: "500000000",
+                      e_max: 18,
+                      n_opt: 500,
+                      a0: 0.3,
+                      rho: 0.003,
+                      tau: 0.2,
+                      min_pool_cost: "170000000",
+                      protocol_major_ver: 10,
+                      protocol_minor_ver: 0,
+                      max_val_size: "5000",
+                      collateral_percent: 150,
+                      max_collateral_inputs: 3,
+                      cost_models_raw: {
+                        PlutusV1: [1, 2],
+                        PlutusV2: [3, 4],
+                        PlutusV3: [5, 6],
+                      },
+                      price_mem: 0.0577,
+                      price_step: 0.0000721,
+                      max_tx_ex_mem: "14000000",
+                      max_tx_ex_steps: "10000000000",
+                      max_block_ex_mem: "62000000",
+                      max_block_ex_steps: "20000000000",
+                      min_fee_ref_script_cost_per_byte: 15,
+                    }),
+                    { status: 200 },
+                  ),
+                ),
+              );
+            }
+            if (
+              request.url.includes(
+                `/addresses/${emptyAddress.toBech32()}/utxos`,
+              )
+            ) {
+              return Effect.succeed(
+                HttpClientResponse.fromWeb(
+                  request,
+                  new Response(
+                    JSON.stringify({
+                      status_code: 404,
+                      error: "Not Found",
+                      message: "The requested component has not been found.",
+                    }),
+                    { status: 404 },
+                  ),
+                ),
+              );
+            }
+            if (
+              request.url.endsWith(
+                `/addresses/${address.toBech32()}/utxos?count=100&page=1`,
+              )
+            ) {
+              return Effect.succeed(
+                HttpClientResponse.fromWeb(
+                  request,
+                  new Response(JSON.stringify(page1), { status: 200 }),
+                ),
+              );
+            }
+            if (
+              request.url.endsWith(
+                `/addresses/${address.toBech32()}/utxos?count=100&page=2`,
+              )
+            ) {
+              return Effect.succeed(
+                HttpClientResponse.fromWeb(
+                  request,
+                  new Response(JSON.stringify(page2), { status: 200 }),
+                ),
+              );
+            }
+            if (request.url.endsWith(`/scripts/${scriptHash}`)) {
+              scriptMetaCalls += 1;
+              return Effect.succeed(
+                HttpClientResponse.fromWeb(
+                  request,
+                  new Response(JSON.stringify({ type: "plutusV3" }), {
+                    status: 200,
+                  }),
+                ),
+              );
+            }
+            if (request.url.endsWith(`/scripts/${scriptHash}/cbor`)) {
+              return Effect.succeed(
+                HttpClientResponse.fromWeb(
+                  request,
+                  new Response(JSON.stringify({ cbor: scriptBytes }), {
+                    status: 200,
+                  }),
+                ),
+              );
+            }
+            if (request.url.endsWith("/utils/txs/evaluate/utxos")) {
+              const payload =
+                evalMode === "ok"
+                  ? {
+                      result: {
+                        EvaluationResult: {
+                          "spend:0": { memory: 100_000, steps: 50_000_000 },
+                        },
+                      },
+                    }
+                  : {
+                      result: {
+                        EvaluationFailure: {
+                          ScriptFailures: {
+                            "spend:0": ["Validator returned false"],
+                          },
+                        },
+                      },
+                    };
+              return Effect.succeed(
+                HttpClientResponse.fromWeb(
+                  request,
+                  new Response(JSON.stringify(payload), { status: 200 }),
+                ),
+              );
+            }
+            if (request.url.endsWith("/tx/submit")) {
+              return Effect.succeed(
+                HttpClientResponse.fromWeb(
+                  request,
+                  new Response(JSON.stringify(tx.getId()), { status: 200 }),
+                ),
+              );
+            }
+            if (request.url.endsWith(`/txs/${tx.getId()}/metadata/cbor`)) {
+              return Effect.succeed(
+                HttpClientResponse.fromWeb(
+                  request,
+                  new Response("[]", { status: 200 }),
+                ),
+              );
+            }
+            if (request.url.endsWith(`/txs/${"00".repeat(32)}/metadata/cbor`)) {
+              return Effect.succeed(
+                HttpClientResponse.fromWeb(
+                  request,
+                  new Response("", { status: 404 }),
+                ),
+              );
+            }
+            return Effect.die(`unexpected Blockfrost URL: ${request.url}`);
+          }),
+        );
+
+        const result = yield* Effect.provide(
+          Effect.gen(function* () {
+            const provider = yield* Provider;
+            const params = yield* provider.parameters;
+            const empty = yield* provider.unspentOutputs(emptyAddress);
+            const utxos = yield* provider.unspentOutputs(address);
+            if (Option.isNone(provider.evaluate)) {
+              expect.fail("Blockfrost provider must expose evaluate");
+            }
+            yield* provider.evaluate.value(tx, []);
+            evalMode = "fail";
+            const evalErr = yield* Effect.flip(provider.evaluate.value(tx, []));
+            const submitted = yield* provider.submit(tx);
+            const confirmed = yield* provider.isConfirmed(tx.getId());
+            const missing = yield* provider.isConfirmed(
+              TransactionId("00".repeat(32)),
+            );
+            return {
+              params,
+              empty,
+              utxos,
+              evalErr,
+              submitted,
+              confirmed,
+              missing,
+            };
+          }),
+          Layer.provide(
+            Provider.blockfrost("preview", "preview_secret_key"),
+            http,
+          ),
+        );
+
+        expect(result.params.coinsPerUtxoByte).toBe(4310);
+        expect(result.params.maxTxSize).toBe(16384);
+        expect(result.params.stakeKeyDeposit).toBe(2_000_000);
+        expect(result.params.maxExecutionUnitsPerTransaction).toEqual({
+          memory: 14_000_000,
+          steps: 10_000_000_000,
+        });
+        expect(result.params.costModels.get(2)).toEqual([5, 6]);
+        expect(result.params.minFeeReferenceScripts?.base).toBe(15);
+        expect(result.empty).toEqual([]);
+        expect(result.utxos).toHaveLength(101);
+        expect(
+          result.utxos[0]
+            ?.output()
+            .amount()
+            .multiasset()
+            ?.get(AssetId(`${policyId}634e49474854`)),
+        ).toBe(24_000_000_000_000_001n);
+        expect(
+          result.utxos[0]?.output().datum()?.asInlineData()?.toCbor(),
+        ).toBe(inlineDatum.toCbor());
+        expect(
+          result.utxos[1]?.output().datum()?.asDataHash()?.toString(),
+        ).toBe(datumHash);
+        expect(result.utxos[0]?.output().scriptRef()).toBeDefined();
+        expect(scriptMetaCalls).toBe(1);
+        expect(result.evalErr).toMatchObject({
+          _tag: "ProviderError",
+          op: "evaluateTransaction",
+          retryable: false,
+        });
+        expect(renderError(result.evalErr)).toContain(
+          "Validator returned false",
+        );
+        expect(result.submitted).toBe(tx.getId());
+        expect(result.confirmed).toBe(true);
+        expect(result.missing).toBe(false);
+        expect(seenProjectIds.every((id) => id === "preview_secret_key")).toBe(
+          true,
+        );
+        expect(
+          seenUrls.every((url) =>
+            url.startsWith("https://cardano-preview.blockfrost.io/api/v0/"),
+          ),
+        ).toBe(true);
+      }),
+  );
+
+  it.live("Blockfrost API key is scrubbed from ProviderError messages", () =>
+    Effect.gen(function* () {
+      const secretKey = "preview_super_secret_blockfrost_token";
+      const http = Layer.succeed(HttpClient.HttpClient)(
+        HttpClient.make((request) =>
+          Effect.succeed(
+            HttpClientResponse.fromWeb(
+              request,
+              new Response(
+                JSON.stringify({
+                  status_code: 403,
+                  error: "Forbidden",
+                  message: `Invalid project token ${secretKey}`,
+                }),
+                { status: 403 },
+              ),
+            ),
+          ),
+        ),
+      );
+      const error = yield* Effect.flip(
+        Effect.provide(
+          Effect.flatMap(Provider, (p) => p.parameters),
+          Layer.provide(Provider.blockfrost("preview", secretKey), http),
+        ),
+      );
+      const rendered = renderError(error);
+      expect(rendered).not.toContain(secretKey);
+      expect(rendered).toContain("<redacted>");
+    }),
   );
 });

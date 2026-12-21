@@ -1,8 +1,8 @@
 /**
- * The chain: the Provider service over Kupmios (Ogmios and Kupo) or an
- * emulator, with its named reads, submit and isConfirmed. ProviderConfig,
- * the endpoints and optional auth headers it connects with, stays inside
- * this module.
+ * The chain: the Provider service over Kupmios (Ogmios and Kupo), Blockfrost,
+ * or an emulator, with its named reads, submit and isConfirmed. ProviderConfig,
+ * the endpoints, API keys and optional auth headers it connects with, stays
+ * inside this module.
  */
 import {
   Address,
@@ -10,6 +10,8 @@ import {
   AssetId,
   Datum,
   DatumHash,
+  fromHex,
+  hardCodedProtocolParams,
   HexBlob,
   NativeScript,
   type NetworkId,
@@ -68,7 +70,7 @@ import {
 } from "./tx";
 
 /** The chain providers, as `--provider` takes them. */
-export const PROVIDERS = ["emulator", "kupmios"] as const;
+export const PROVIDERS = ["emulator", "kupmios", "blockfrost"] as const;
 
 /** The chain provider union, as `--provider` takes it. */
 export type ProviderType = (typeof PROVIDERS)[number];
@@ -122,7 +124,49 @@ export const parseHeaders = (
     },
   });
 
-/** The provider endpoints and optional auth headers, read from the environment when asked; secret, because hosted endpoints or headers carry API keys. */
+type BlockfrostNetwork =
+  | "cardano-mainnet"
+  | "cardano-preprod"
+  | "cardano-preview";
+
+/** The Blockfrost network slug and API key env var for a public Cardano environment; local and emulator are refused. */
+const blockfrostTarget = (
+  environment: Environment,
+): Effect.Effect<
+  { readonly network: BlockfrostNetwork; readonly envVar: string },
+  ConfigError
+> => {
+  switch (environment) {
+    case "mainnet":
+      return Effect.succeed({
+        network: "cardano-mainnet",
+        envVar: "BLOCKFROST_MAINNET_API_KEY",
+      });
+    case "preprod":
+      return Effect.succeed({
+        network: "cardano-preprod",
+        envVar: "BLOCKFROST_PREPROD_API_KEY",
+      });
+    case "preview":
+    case "qanet":
+    case "govnet":
+    case "devnet":
+      return Effect.succeed({
+        network: "cardano-preview",
+        envVar: "BLOCKFROST_PREVIEW_API_KEY",
+      });
+    case "local":
+    case "emulator":
+      return Effect.fail(
+        envError(
+          "--provider",
+          `Blockfrost requires a public Cardano network (preview, preprod, or mainnet); use --provider emulator or --provider kupmios for '${environment}'`,
+        ),
+      );
+  }
+};
+
+/** The provider endpoints, API keys and optional auth headers, read from the environment when asked; secret, because hosted endpoints or headers carry API keys. */
 const ProviderConfig = {
   kupmios: Effect.gen(function* () {
     const kupoUrl = yield* requiredSecret("KUPO_URL");
@@ -137,6 +181,12 @@ const ProviderConfig = {
     );
     return { kupoUrl, ogmiosUrl, kupoHeaders, ogmiosHeaders };
   }),
+  blockfrost: (environment: Environment) =>
+    Effect.gen(function* () {
+      const { network, envVar } = yield* blockfrostTarget(environment);
+      const apiKey = yield* requiredSecret(envVar);
+      return { network, apiKey };
+    }),
 };
 
 /** How long one provider call may take. */
@@ -1186,6 +1236,595 @@ const makeKupmios = (
   };
 };
 
+/** A number or decimal string as Blockfrost returns several numeric protocol parameters. */
+const JsonNumber = Schema.Union([Schema.Number, Schema.String]);
+
+const BlockfrostProtocolParameters = Schema.Struct({
+  coins_per_utxo_size: JsonNumber,
+  max_tx_size: JsonNumber,
+  min_fee_a: JsonNumber,
+  min_fee_b: JsonNumber,
+  max_block_size: JsonNumber,
+  max_block_header_size: JsonNumber,
+  key_deposit: JsonNumber,
+  pool_deposit: Schema.NullOr(JsonNumber),
+  e_max: JsonNumber,
+  n_opt: JsonNumber,
+  a0: JsonNumber,
+  rho: JsonNumber,
+  tau: JsonNumber,
+  min_pool_cost: JsonNumber,
+  protocol_major_ver: JsonNumber,
+  protocol_minor_ver: JsonNumber,
+  max_val_size: JsonNumber,
+  collateral_percent: JsonNumber,
+  max_collateral_inputs: JsonNumber,
+  cost_models_raw: Schema.optionalKey(
+    Schema.NullOr(Schema.Record(Schema.String, Schema.Array(Schema.Number))),
+  ),
+  price_mem: JsonNumber,
+  price_step: JsonNumber,
+  max_tx_ex_mem: JsonNumber,
+  max_tx_ex_steps: JsonNumber,
+  max_block_ex_mem: JsonNumber,
+  max_block_ex_steps: JsonNumber,
+  min_fee_ref_script_cost_per_byte: Schema.optionalKey(
+    Schema.NullOr(JsonNumber),
+  ),
+});
+
+const BlockfrostAmount = Schema.Struct({
+  unit: Schema.String,
+  quantity: Schema.String,
+});
+
+const BlockfrostUtxo = Schema.Struct({
+  tx_hash: Schema.String,
+  output_index: Schema.Number,
+  amount: Schema.Array(BlockfrostAmount),
+  data_hash: Schema.NullOr(Schema.String),
+  inline_datum: Schema.NullOr(Schema.String),
+  reference_script_hash: Schema.NullOr(Schema.String),
+});
+
+const BlockfrostUtxos = Schema.Array(BlockfrostUtxo);
+
+const BlockfrostScriptMeta = Schema.Struct({
+  type: Schema.String,
+});
+
+const BlockfrostScriptCbor = Schema.Struct({
+  cbor: Schema.NullOr(Schema.String),
+});
+
+const BlockfrostEvalResponse = Schema.Struct({
+  result: Schema.Record(Schema.String, Schema.Unknown),
+});
+
+const BLOCKFROST_PLUTUS_VERSIONS = [
+  "PlutusV1",
+  "PlutusV2",
+  "PlutusV3",
+] as const;
+
+const BLOCKFROST_PAGE_SIZE = 100;
+
+const toFiniteNumber = (
+  op: string,
+  field: string,
+  value: number | string,
+): Effect.Effect<number, ProviderError> => {
+  const parsed = typeof value === "number" ? value : Number(value);
+  return Number.isFinite(parsed)
+    ? Effect.succeed(parsed)
+    : Effect.fail(
+        decodeError(op, `invalid numeric field '${field}': ${value}`),
+      );
+};
+
+/** Decode Blockfrost's GET /epochs/latest/parameters payload into Blaze's ProtocolParameters. */
+const decodeBlockfrostParameters = (
+  raw: unknown,
+): Effect.Effect<ProtocolParameters, ProviderError> =>
+  Effect.gen(function* () {
+    const op = "getParameters";
+    const result = yield* Schema.decodeUnknownEffect(
+      BlockfrostProtocolParameters,
+    )(raw).pipe(
+      Effect.mapError((cause) =>
+        decodeError(
+          op,
+          `invalid Blockfrost protocol parameters: ${cause.message}`,
+        ),
+      ),
+    );
+    const num = (field: string, value: number | string) =>
+      toFiniteNumber(op, field, value);
+    const costModels = new Map<number, number[]>();
+    BLOCKFROST_PLUTUS_VERSIONS.forEach((version, index) => {
+      const model = result.cost_models_raw?.[version];
+      costModels.set(index, model !== undefined ? [...model] : []);
+    });
+    const minFeeRefScriptBase =
+      result.min_fee_ref_script_cost_per_byte != null
+        ? yield* num(
+            "min_fee_ref_script_cost_per_byte",
+            result.min_fee_ref_script_cost_per_byte,
+          )
+        : undefined;
+    return {
+      coinsPerUtxoByte: yield* num(
+        "coins_per_utxo_size",
+        result.coins_per_utxo_size,
+      ),
+      maxTxSize: yield* num("max_tx_size", result.max_tx_size),
+      minFeeCoefficient: yield* num("min_fee_a", result.min_fee_a),
+      minFeeConstant: yield* num("min_fee_b", result.min_fee_b),
+      maxBlockBodySize: yield* num("max_block_size", result.max_block_size),
+      maxBlockHeaderSize: yield* num(
+        "max_block_header_size",
+        result.max_block_header_size,
+      ),
+      stakeKeyDeposit: yield* num("key_deposit", result.key_deposit),
+      poolDeposit:
+        result.pool_deposit !== null
+          ? yield* num("pool_deposit", result.pool_deposit)
+          : null,
+      poolRetirementEpochBound: yield* num("e_max", result.e_max),
+      desiredNumberOfPools: yield* num("n_opt", result.n_opt),
+      poolInfluence: String(result.a0),
+      monetaryExpansion: String(result.rho),
+      treasuryExpansion: String(result.tau),
+      minPoolCost: yield* num("min_pool_cost", result.min_pool_cost),
+      protocolVersion: {
+        major: yield* num("protocol_major_ver", result.protocol_major_ver),
+        minor: yield* num("protocol_minor_ver", result.protocol_minor_ver),
+      },
+      maxValueSize: yield* num("max_val_size", result.max_val_size),
+      collateralPercentage: yield* num(
+        "collateral_percent",
+        result.collateral_percent,
+      ),
+      maxCollateralInputs: yield* num(
+        "max_collateral_inputs",
+        result.max_collateral_inputs,
+      ),
+      costModels,
+      prices: {
+        memory: yield* num("price_mem", result.price_mem),
+        steps: yield* num("price_step", result.price_step),
+      },
+      maxExecutionUnitsPerTransaction: {
+        memory: yield* num("max_tx_ex_mem", result.max_tx_ex_mem),
+        steps: yield* num("max_tx_ex_steps", result.max_tx_ex_steps),
+      },
+      maxExecutionUnitsPerBlock: {
+        memory: yield* num("max_block_ex_mem", result.max_block_ex_mem),
+        steps: yield* num("max_block_ex_steps", result.max_block_ex_steps),
+      },
+      ...(minFeeRefScriptBase !== undefined &&
+      hardCodedProtocolParams.minFeeReferenceScripts !== undefined
+        ? {
+            minFeeReferenceScripts: {
+              ...hardCodedProtocolParams.minFeeReferenceScripts,
+              base: minFeeRefScriptBase,
+            },
+          }
+        : {}),
+    };
+  });
+
+/** Serialize Blaze UTxOs for Blockfrost POST /utils/txs/evaluate/utxos `additionalUtxoset`. */
+const serializeBlockfrostAdditionalUtxos = (
+  utxos: readonly TransactionUnspentOutput[],
+) =>
+  utxos.map((utxo) => {
+    const out = utxo.output();
+    const assets: Record<string, bigint> = {};
+    const multiasset = out.amount().multiasset();
+    if (multiasset !== undefined) {
+      for (const [assetId, quantity] of multiasset) {
+        const policyId = AssetId.getPolicyId(assetId);
+        const assetName = AssetId.getAssetName(assetId);
+        assets[assetName.length > 0 ? `${policyId}.${assetName}` : policyId] =
+          quantity;
+      }
+    }
+    const datumHash = out.datum()?.asDataHash()?.toString();
+    const datum = out.datum()?.asInlineData()?.toCbor();
+    const scriptRef = out.scriptRef();
+    return [
+      {
+        txId: utxo.input().transactionId().toString(),
+        index: Number(utxo.input().index()),
+      },
+      {
+        address: out.address().toBech32(),
+        value: {
+          coins: out.amount().coin(),
+          ...(Object.keys(assets).length > 0 ? { assets } : {}),
+        },
+        ...(datumHash !== undefined ? { datumHash } : {}),
+        ...(datum !== undefined ? { datum } : {}),
+        ...(scriptRef !== undefined ? { script: scriptRef.toCbor() } : {}),
+      },
+    ];
+  });
+
+/** Perform one HTTP request against Blockfrost through Effect HttpClient with `project_id` auth and secret-safe error mapping. */
+const blockfrostRequest = (
+  client: HttpClient.HttpClient,
+  baseUrl: string,
+  method: "GET" | "POST",
+  path: string,
+  apiKey: Redacted.Redacted<string>,
+  secrets: readonly string[],
+  op: string,
+  body?:
+    | { readonly kind: "json"; readonly text: string }
+    | { readonly kind: "cbor"; readonly bytes: Uint8Array },
+  timeout: Duration.Duration = PROVIDER_TIMEOUT,
+): Effect.Effect<string, ProviderError> =>
+  Effect.gen(function* () {
+    const url = `${baseUrl}${path}`;
+    const base =
+      method === "GET"
+        ? HttpClientRequest.get(url)
+        : HttpClientRequest.post(url);
+    const authed = HttpClientRequest.setHeaders(base, {
+      project_id: Redacted.value(apiKey),
+      ...(body?.kind === "json" ? { Accept: "application/json" } : {}),
+    });
+    const request =
+      body === undefined
+        ? authed
+        : body.kind === "json"
+          ? HttpClientRequest.bodyText(authed, body.text, "application/json")
+          : HttpClientRequest.bodyUint8Array(
+              authed,
+              body.bytes,
+              "application/cbor",
+            );
+    const response = yield* client.execute(request).pipe(
+      Effect.mapError(
+        (error) =>
+          new ProviderError({
+            op,
+            cause: sanitizeCause(
+              "cause" in error.reason && error.reason.cause !== undefined
+                ? error.reason.cause
+                : new Error(error.reason._tag),
+              secrets,
+            ),
+            retryable: error.reason._tag === "TransportError",
+            ...(error.reason._tag === "TransportError"
+              ? { reason: "Transport" as const }
+              : {}),
+          }),
+      ),
+      timeoutAfter(op, timeout),
+      Effect.provideService(HttpClient.TracerDisabledWhen, () => true),
+    );
+    const text = yield* response.text.pipe(
+      Effect.mapError((cause) =>
+        decodeError(
+          op,
+          `could not read Blockfrost response body: ${errorMessageOf(sanitizeCause(cause, secrets))}`,
+        ),
+      ),
+      timeoutAfter(op, timeout),
+    );
+    if (response.status < 200 || response.status >= 300) {
+      const detail = text.trim();
+      return yield* new ProviderError({
+        op,
+        cause: sanitizeCause(
+          new Error(
+            detail.length > 0
+              ? `Blockfrost answered ${response.status}: ${detail}`
+              : `Blockfrost answered ${response.status}`,
+          ),
+          secrets,
+        ),
+        retryable: retryableStatus(response.status),
+        status: response.status,
+        reason: "StatusCode",
+      });
+    }
+    return text;
+  });
+
+/** Decode a Blockfrost JSON response body against `schema`. */
+const decodeBlockfrostJson = <A>(
+  op: string,
+  text: string,
+  schema: Schema.Decoder<A>,
+): Effect.Effect<A, ProviderError> =>
+  Effect.try({
+    try: () => JSON.parse(text) as unknown,
+    catch: (cause) =>
+      decodeError(op, `invalid Blockfrost JSON: ${errorMessageOf(cause)}`),
+  }).pipe(
+    Effect.flatMap((parsed) =>
+      Schema.decodeUnknownEffect(schema)(parsed).pipe(
+        Effect.mapError((cause) =>
+          decodeError(op, `invalid Blockfrost response: ${cause.message}`),
+        ),
+      ),
+    ),
+  );
+
+/** Decode a Blockfrost script type and CBOR into a Blaze Script. */
+const decodeBlockfrostScript = (
+  op: string,
+  type: string,
+  cbor: string,
+): Effect.Effect<Script, ProviderError> =>
+  Effect.try({
+    try: () => {
+      const bytes = HexBlob(cbor);
+      switch (type) {
+        case "timelock":
+          return Script.newNativeScript(NativeScript.fromCbor(bytes));
+        case "plutusV1":
+          return Script.newPlutusV1Script(new PlutusV1Script(bytes));
+        case "plutusV2":
+          return Script.newPlutusV2Script(new PlutusV2Script(bytes));
+        case "plutusV3":
+          return Script.newPlutusV3Script(new PlutusV3Script(bytes));
+        default:
+          return undefined;
+      }
+    },
+    catch: (cause) =>
+      decodeError(
+        op,
+        `invalid Blockfrost script CBOR: ${errorMessageOf(cause)}`,
+      ),
+  }).pipe(
+    Effect.flatMap((decoded) =>
+      decoded === undefined
+        ? Effect.fail(decodeError(op, `unsupported script type: ${type}`))
+        : Effect.succeed(decoded),
+    ),
+  );
+
+/** Build the Provider service over Blockfrost's REST API through Effect HttpClient. */
+const makeBlockfrost = (
+  httpClient: HttpClient.HttpClient,
+  network: BlockfrostNetwork,
+  apiKey: Redacted.Redacted<string>,
+) => {
+  const baseUrl = `https://${network}.blockfrost.io/api/v0`;
+  const secrets = [Redacted.value(apiKey)].filter((token) => token.length > 0);
+  const get = (path: string, op: string) =>
+    blockfrostRequest(httpClient, baseUrl, "GET", path, apiKey, secrets, op);
+
+  const resolveScript = (scriptHash: string) =>
+    Effect.gen(function* () {
+      const op = "resolveScript";
+      const metaText = yield* get(`/scripts/${scriptHash}`, op).pipe(
+        retryRead(op, (error) => error.retryable && error.reason !== "Timeout"),
+      );
+      const { type } = yield* decodeBlockfrostJson(
+        op,
+        metaText,
+        BlockfrostScriptMeta,
+      );
+      const cborText = yield* get(`/scripts/${scriptHash}/cbor`, op).pipe(
+        retryRead(op, (error) => error.retryable && error.reason !== "Timeout"),
+      );
+      const { cbor } = yield* decodeBlockfrostJson(
+        op,
+        cborText,
+        BlockfrostScriptCbor,
+      );
+      if (cbor === null) {
+        return yield* decodeError(
+          op,
+          `Blockfrost returned no CBOR for ${type} script ${scriptHash}`,
+        );
+      }
+      return yield* decodeBlockfrostScript(op, type, cbor);
+    });
+
+  return {
+    parameters: Effect.suspend(() =>
+      get("/epochs/latest/parameters", "getParameters"),
+    ).pipe(
+      Effect.flatMap((text) =>
+        decodeBlockfrostJson("getParameters", text, Schema.Unknown),
+      ),
+      Effect.flatMap(decodeBlockfrostParameters),
+      retryRead(
+        "getParameters",
+        (error) => error.retryable && error.reason !== "Timeout",
+      ),
+    ),
+    unspentOutputs: (address: Address) =>
+      Effect.gen(function* () {
+        const op = "getUnspentOutputs";
+        const bech32 = address.toBech32();
+        const rows: (typeof BlockfrostUtxo.Type)[] = [];
+        for (let page = 1; ; page += 1) {
+          // Blockfrost answers 404 for an address that has no UTxOs.
+          const maybeText = yield* get(
+            `/addresses/${bech32}/utxos?count=${BLOCKFROST_PAGE_SIZE}&page=${page}`,
+            op,
+          ).pipe(
+            Effect.map(Option.some),
+            Effect.catchIf(
+              (error) => error.status === 404,
+              () => Effect.succeed(Option.none<string>()),
+            ),
+          );
+          if (Option.isNone(maybeText)) break;
+          const batch = yield* decodeBlockfrostJson(
+            op,
+            maybeText.value,
+            BlockfrostUtxos,
+          );
+          rows.push(...batch);
+          if (batch.length < BLOCKFROST_PAGE_SIZE) break;
+        }
+        const scriptHashes = [
+          ...new Set(
+            rows.flatMap((utxo) =>
+              utxo.reference_script_hash !== null
+                ? [utxo.reference_script_hash]
+                : [],
+            ),
+          ),
+        ];
+        const scripts = new Map(
+          yield* Effect.forEach(
+            scriptHashes,
+            (hash) =>
+              Effect.map(
+                resolveScript(hash),
+                (script) => [hash, script] as const,
+              ),
+            { concurrency: KUPO_CONCURRENCY },
+          ),
+        );
+        return yield* Effect.forEach(rows, (utxo) =>
+          Effect.try({
+            try: () => {
+              let lovelace = 0n;
+              const assets = new Map<AssetId, bigint>();
+              for (const { unit, quantity } of utxo.amount) {
+                if (unit === "lovelace") {
+                  lovelace = BigInt(quantity);
+                } else {
+                  assets.set(AssetId(unit), BigInt(quantity));
+                }
+              }
+              const output = new TransactionOutput(
+                address,
+                new Value(lovelace, assets),
+              );
+              if (utxo.inline_datum !== null) {
+                output.setDatum(
+                  Datum.newInlineData(
+                    PlutusData.fromCbor(HexBlob(utxo.inline_datum)),
+                  ),
+                );
+              } else if (utxo.data_hash !== null) {
+                output.setDatum(Datum.newDataHash(DatumHash(utxo.data_hash)));
+              }
+              if (utxo.reference_script_hash !== null) {
+                const resolved = scripts.get(utxo.reference_script_hash);
+                if (resolved !== undefined) {
+                  output.setScriptRef(resolved);
+                }
+              }
+              return new TransactionUnspentOutput(
+                new TransactionInput(
+                  TransactionId(utxo.tx_hash),
+                  BigInt(utxo.output_index),
+                ),
+                output,
+              );
+            },
+            catch: (cause) =>
+              decodeError(
+                op,
+                `invalid Blockfrost UTxO output: ${errorMessageOf(cause)}`,
+              ),
+          }),
+        );
+      }).pipe(
+        timeoutAfter("getUnspentOutputs", ADDRESS_READ_TIMEOUT),
+        retryRead(
+          "getUnspentOutputs",
+          (error) => error.retryable && error.reason !== "Timeout",
+        ),
+      ),
+    evaluate: Option.some(
+      (tx: Transaction, known: readonly TransactionUnspentOutput[]) =>
+        Effect.gen(function* () {
+          const op = "evaluateTransaction";
+          const redeemers = tx.witnessSet().redeemers()?.values();
+          if (redeemers === undefined || redeemers.length === 0) {
+            return yield* new ProviderError({
+              op,
+              cause: new Error("Cannot evaluate without redeemers!"),
+              retryable: false,
+            });
+          }
+          const payload = stringifyJsonWithBigInt({
+            cbor: tx.toCbor(),
+            additionalUtxoset: serializeBlockfrostAdditionalUtxos(known),
+          });
+          const text = yield* blockfrostRequest(
+            httpClient,
+            baseUrl,
+            "POST",
+            "/utils/txs/evaluate/utxos",
+            apiKey,
+            secrets,
+            op,
+            { kind: "json", text: payload },
+          );
+          const { result } = yield* decodeBlockfrostJson(
+            op,
+            text,
+            BlockfrostEvalResponse,
+          );
+          if ("EvaluationFailure" in result) {
+            return yield* new ProviderError({
+              op,
+              cause: new Error(JSON.stringify(result.EvaluationFailure)),
+              retryable: false,
+            });
+          }
+          const evaluated = result.EvaluationResult;
+          if (
+            typeof evaluated !== "object" ||
+            evaluated === null ||
+            Array.isArray(evaluated)
+          ) {
+            return yield* decodeError(
+              op,
+              `invalid Blockfrost evaluation result: ${text}`,
+            );
+          }
+          const count = Object.keys(evaluated).length;
+          if (count !== redeemers.length) {
+            return yield* decodeError(
+              op,
+              `Blockfrost returned ${count} redeemers for ${redeemers.length} expected`,
+            );
+          }
+        }).pipe(timeoutAfter("evaluateTransaction", PROVIDER_TIMEOUT)),
+    ),
+    submit: (tx: Transaction) =>
+      blockfrostRequest(
+        httpClient,
+        baseUrl,
+        "POST",
+        "/tx/submit",
+        apiKey,
+        secrets,
+        "postTransactionToChain",
+        { kind: "cbor", bytes: fromHex(tx.toCbor()) },
+      ).pipe(
+        Effect.flatMap((text) =>
+          decodeBlockfrostJson("postTransactionToChain", text, Schema.String),
+        ),
+        Effect.map((id) => TransactionId(id)),
+      ),
+    isConfirmed: (txId: TransactionId) =>
+      get(`/txs/${txId}/metadata/cbor`, "awaitTransactionConfirmation").pipe(
+        Effect.as(true),
+        Effect.catchIf(
+          (error) => error.status === 404,
+          () => Effect.succeed(false),
+        ),
+      ),
+  };
+};
+
 /** Build the Provider service over a BlazeProvider (the emulator or a test double). */
 const makeBlaze = (provider: BlazeProvider) => {
   const call = <A>(
@@ -1441,7 +2080,7 @@ export class Provider extends Context.Service<
     readonly unspentOutputs: (
       address: Address,
     ) => Effect.Effect<TransactionUnspentOutput[], ConfigError | ProviderError>;
-    /** The chain service's evaluation of a transaction against the ledger (Ogmios on Kupmios), `known` resolving inputs an earlier transaction of the command makes; None on the emulator. */
+    /** The chain service's evaluation of a transaction against the ledger (Ogmios on Kupmios, Blockfrost on Blockfrost), `known` resolving inputs an earlier transaction of the command makes; None on the emulator. */
     readonly evaluate: Option.Option<
       (
         tx: Transaction,
@@ -1463,7 +2102,8 @@ export class Provider extends Context.Service<
    * emulator on the emulator and Kupmios everywhere else. Kupmios connects
    * when the layer is built and must pass `verifyChain` first, so no command
    * runs on endpoints of another chain; its Ogmios socket closes with the
-   * layer.
+   * layer. Blockfrost connects over HTTPS using the target network's
+   * `BLOCKFROST_*_API_KEY` and is refused for local and emulator.
    */
   static readonly layer = (
     environment: Environment,
@@ -1476,6 +2116,12 @@ export class Provider extends Context.Service<
           providerType ?? (environment === "emulator" ? "emulator" : "kupmios");
         if (type === "emulator") {
           return makeBlaze(new EmulatorProvider(new Emulator([])));
+        }
+        if (type === "blockfrost") {
+          const { network, apiKey } =
+            yield* ProviderConfig.blockfrost(environment);
+          const httpClient = yield* HttpClient.HttpClient;
+          return makeBlockfrost(httpClient, network, apiKey);
         }
         const { kupoUrl, ogmiosUrl, kupoHeaders, ogmiosHeaders } =
           yield* ProviderConfig.kupmios;
@@ -1503,6 +2149,17 @@ export class Provider extends Context.Service<
           ogmios,
           secrets,
         );
+      }),
+    );
+
+  /** The service over Blockfrost with an explicit API key; tests pass a stub HttpClient. */
+  static readonly blockfrost = (environment: Environment, apiKey: string) =>
+    Layer.effect(
+      this,
+      Effect.gen(function* () {
+        const { network } = yield* blockfrostTarget(environment);
+        const httpClient = yield* HttpClient.HttpClient;
+        return makeBlockfrost(httpClient, network, Redacted.make(apiKey));
       }),
     );
 
