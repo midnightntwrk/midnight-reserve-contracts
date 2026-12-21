@@ -10549,8 +10549,8 @@
     {
       "name": "create: a 31-byte reward_address",
       "source": {
-        "line": 176,
-        "text": "Fail if an active Registration node's pool_id or the hash in its owner is not 28 bytes, its reward_address is not 32 bytes, or its fixed_cost is below 0 or above 2^128 − 1."
+        "line": null,
+        "text": "user decision 12-21: reward_address is Midnight's, so the contracts check no length for it; MIP edit pending"
       },
       "redeemer": "CreateOneAnchor",
       "tx": {
@@ -10781,8 +10781,7 @@
         }
       },
       "expected": {
-        "result": "reject",
-        "rules": [9]
+        "result": "accept"
       }
     },
     {

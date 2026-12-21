@@ -240,7 +240,8 @@ export function checkStaking(
   /**
    * Rule 2, Output; rule 3 lets `unbond_at` be Some. `attributes` is a map by its type, and
    * nothing inside it is checked (user decision 2026-11-13). A lock carries no reference script
-   * (user decision 11-19).
+   * (user decision 11-19). `reward_address` is Midnight's, so its length is not checked (user
+   * decision 12-21).
    */
   const lockOk = (o: Output<DelegationLock>, unbond: boolean) => {
     const d = o.datum;
@@ -250,7 +251,6 @@ export function checkStaking(
       o.reference_script === undefined &&
       bytes(hashOf(d.owner)) === 28 &&
       bytes(d.pool_id) === 28 &&
-      bytes(d.reward_address) === 32 &&
       bytes(hashOf(d.return_address.payment)) === 28 &&
       (unbond || d.unbond_at === null) &&
       lockValue(o.value) &&
@@ -688,8 +688,9 @@ export function checkRegistration(
 
   // Rule 9: a node is at the address with ADA, one token with the empty name, an inline Node datum
   // and no reference script (user decision 11-19), and nothing else, and an active Registration's
-  // fixed fields hold their lengths and range. No length is checked for crch or crch_signature,
-  // and nothing inside keys, signatures or attributes: Midnight validates them.
+  // fixed fields hold their lengths and range. No length is checked for crch, crch_signature or
+  // reward_address (user decision 12-21), and nothing inside keys, signatures or attributes:
+  // Midnight validates them.
   if (
     created.some(
       (o) =>
@@ -713,7 +714,6 @@ export function checkRegistration(
       r.active &&
       (bytes(r.pool_id) !== 28 ||
         bytes(hashOf(r.owner)) !== 28 ||
-        bytes(r.reward_address) !== 32 ||
         BigInt(r.fixed_cost) < 0n ||
         BigInt(r.fixed_cost) > 2n ** 128n - 1n)
     )
