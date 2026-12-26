@@ -10787,8 +10787,8 @@
     {
       "name": "create: a negative fixed_cost",
       "source": {
-        "line": 176,
-        "text": "Fail if an active Registration node's pool_id or the hash in its owner is not 28 bytes, its reward_address is not 32 bytes, or its fixed_cost is below 0 or above 2^128 − 1."
+        "line": null,
+        "text": "user decision 12-25: fixed_cost is Midnight's, so the contract checks no range for it; MIP edit pending"
       },
       "redeemer": "CreateOneAnchor",
       "tx": {
@@ -11019,15 +11019,14 @@
         }
       },
       "expected": {
-        "result": "reject",
-        "rules": [9]
+        "result": "accept"
       }
     },
     {
       "name": "create: fixed_cost at 2^128 − 1",
       "source": {
-        "line": 176,
-        "text": "Fail if an active Registration node's pool_id or the hash in its owner is not 28 bytes, its reward_address is not 32 bytes, or its fixed_cost is below 0 or above 2^128 − 1."
+        "line": null,
+        "text": "user decision 12-25: fixed_cost is Midnight's, so the contract checks no range for it; MIP edit pending"
       },
       "redeemer": "CreateOneAnchor",
       "tx": {
@@ -11264,8 +11263,8 @@
     {
       "name": "create: fixed_cost of 2^128",
       "source": {
-        "line": 176,
-        "text": "Fail if an active Registration node's pool_id or the hash in its owner is not 28 bytes, its reward_address is not 32 bytes, or its fixed_cost is below 0 or above 2^128 − 1."
+        "line": null,
+        "text": "user decision 12-25: fixed_cost is Midnight's, so the contract checks no range for it; MIP edit pending"
       },
       "redeemer": "CreateOneAnchor",
       "tx": {
@@ -11496,8 +11495,7 @@
         }
       },
       "expected": {
-        "result": "reject",
-        "rules": [9]
+        "result": "accept"
       }
     },
     {

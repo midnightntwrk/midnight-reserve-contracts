@@ -688,9 +688,9 @@ export function checkRegistration(
 
   // Rule 9: a node is at the address with ADA, one token with the empty name, an inline Node datum
   // and no reference script (user decision 11-19), and nothing else, and an active Registration's
-  // fixed fields hold their lengths and range. No length is checked for crch, crch_signature or
-  // reward_address (user decision 12-21), and nothing inside keys, signatures or attributes:
-  // Midnight validates them.
+  // fixed hashes hold their lengths. No length is checked for crch, crch_signature or
+  // reward_address and no range for fixed_cost (user decisions 12-21 and 12-25), and nothing
+  // inside keys, signatures or attributes: Midnight validates them.
   if (
     created.some(
       (o) =>
@@ -710,13 +710,7 @@ export function checkRegistration(
     if (unlinkedSize(n) > BigInt(k.node_datum_max)) failed.add(9);
     if (!("Registration" in n)) continue;
     const r = n.Registration;
-    if (
-      r.active &&
-      (bytes(r.pool_id) !== 28 ||
-        bytes(hashOf(r.owner)) !== 28 ||
-        BigInt(r.fixed_cost) < 0n ||
-        BigInt(r.fixed_cost) > 2n ** 128n - 1n)
-    )
+    if (r.active && (bytes(r.pool_id) !== 28 || bytes(hashOf(r.owner)) !== 28))
       failed.add(9);
   }
   // Rule 9: no node is removed and both lists stay whole.
