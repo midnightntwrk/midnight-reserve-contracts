@@ -91,7 +91,7 @@ fn bytes(n: Int) -> ByteArray {
   }
 }
 
-/// 2^128 - 1, the largest fixed_cost (rule 9).
+/// 2^128 - 1, the largest fixed_cost Midnight can hold.
 const max_fixed_cost = 340_282_366_920_938_463_463_374_607_431_768_211_455
 
 /// The fields of a Registration, in a one-constructor type so a test can change one field
@@ -1087,19 +1087,12 @@ test create_reward_address_33_bytes() {
   creates(registration(Fields { ..active, reward_address: bytes(33) }))
 }
 
-test create_fixed_cost_negative() fail {
+// fixed_cost is Midnight's, so the contract checks no range for it (user decision, 12-25).
+test create_fixed_cost_negative() {
   creates(registration(Fields { ..active, fixed_cost: -1 }))
 }
 
-test create_fixed_cost_zero() {
-  creates(registration(Fields { ..active, fixed_cost: 0 }))
-}
-
-test create_fixed_cost_max() {
-  creates(registration(Fields { ..active, fixed_cost: max_fixed_cost }))
-}
-
-test create_fixed_cost_above_max() fail {
+test create_fixed_cost_above_u128() {
   creates(registration(Fields { ..active, fixed_cost: max_fixed_cost + 1 }))
 }
 
@@ -1739,11 +1732,11 @@ test update_reward_address_31_bytes() {
   )
 }
 
-test update_fixed_cost_negative() fail {
+test update_fixed_cost_negative() {
   spends(update_tx(Fields { ..active, fixed_cost: -1 }, 1_500_000, pool))
 }
 
-test update_fixed_cost_above_max() fail {
+test update_fixed_cost_above_u128() {
   spends(
     update_tx(
       Fields { ..active, fixed_cost: max_fixed_cost + 1 },

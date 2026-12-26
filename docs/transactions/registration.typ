@@ -52,7 +52,7 @@
     "keys": [any (not checked)],
     "signatures": [any (not checked)],
     "reward_address": [any length],
-    "fixed_cost": [0 to $2^128 - 1$],
+    "fixed_cost": [any integer],
     "attributes": [any (not checked)],
   ),
   reference_script: "none",

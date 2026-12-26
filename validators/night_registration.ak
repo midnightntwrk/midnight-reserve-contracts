@@ -433,9 +433,6 @@ validator night_registration {
   }
 }
 
-/// 2^128 - 1, the largest fixed_cost (rule 9).
-const max_fixed_cost = 340_282_366_920_938_463_463_374_607_431_768_211_455
-
 /// Rule 9, Nodes: every node output is checked here.
 fn node_output(output: Output, own_hash: PolicyId) -> Node {
   expect InlineDatum(datum) = output.datum
@@ -452,17 +449,15 @@ fn node_output(output: Output, own_hash: PolicyId) -> Node {
         builtin.length_of_bytearray(builtin.serialise_data(unlinked_datum)) <= config.node_datum_max
       },
       when node is {
-        Registration { active: True, owner, reward_address, fixed_cost, .. } ->
-          and {
-            builtin.length_of_bytearray(
-              when owner is {
-                VerificationKey(hash) -> hash
-                Script(hash) -> hash
-              },
-            ) == 28,
-            fixed_cost >= 0,
-            fixed_cost <= max_fixed_cost,
-          }
+        // reward_address and fixed_cost are Midnight's, so neither is checked (user
+        // decisions, 12-21 and 12-25).
+        Registration { active: True, owner, .. } ->
+          builtin.length_of_bytearray(
+            when owner is {
+              VerificationKey(hash) -> hash
+              Script(hash) -> hash
+            },
+          ) == 28
         _ -> True
       },
     }
